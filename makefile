@@ -1,0 +1,33 @@
+.PHONY: install format
+
+ENV_NAME = lbg-env
+ENV_FILE = environment.yaml
+DIRECTORY = .
+PYTHON_VERSION = 3.10
+
+# installation
+install:
+	@echo "Checking for existing Conda environment: $(ENV_NAME)"
+	@if conda info --envs | grep -q "^$(ENV_NAME)[[:space:]]"; then \
+		echo "Removing existing Conda environment: $(ENV_NAME)"; \
+		conda remove -y --name $(ENV_NAME) --all; \
+	fi
+
+	@echo "Creating Conda environment from $(ENV_FILE)"
+	conda env create -n $(ENV_NAME) -f $(ENV_FILE)
+
+	@echo "Installing current package in editable mode with [dev] extras"
+	conda run -n $(ENV_NAME) pip install -e .[dev]
+
+	@echo "Installing QuasarNET package with LBG tools."
+	@if [ ! -d "../QuasarNET" ]; then \
+		cd .. && git clone https://github.com/ngbusca/QuasarNET.git; \
+	fi
+	@cp -v ../desi-lbg/QuasarNET_LBG_utils/*lbg* ../QuasarNET/py/quasarnet/
+	conda run -n $(ENV_NAME) pip install -e ../QuasarNET
+
+	@echo "Success. To activate the environment, run: conda activate $(ENV_NAME)"
+
+# format
+format:
+	black $(DIRECTORY)

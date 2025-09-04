@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "desi-lbg"
+version = "0.1.0"
+description = "CEA DESI LBG redshift inference and selection pipeline"
+authors = [
+    { name = "Jean Choppin de Janvry", email = "jean.choppindejanvrydev@gmail.com" }
+]
+
+readme = "README.md"
+requires-python = ">=3.8"
+dependencies = [
+    "matplotlib",
+    "numpy",
+    "tensorflow",
+    "scipy",
+    "fitsio",
+    "pandas",
+    "astropy",
+    "scikit-learn"
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "black",
+    "flake8",
+]
+[tool.black]
+line-length = 88
+target-version = ["py38"]
+include = '\.pyi?$'
+exclude = '''
+/(
+    \.git
+  | \.venv
+  | build
+  | dist
+)/
+'''
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["zlbg"]
