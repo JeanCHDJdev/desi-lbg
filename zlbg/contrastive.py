@@ -426,7 +426,7 @@ def create_pairs(filename_truth, spectra_list, pixel_list, ratio_neg_pos=2.0, do
     same_lbg_type = lbg_type[idx1] == lbg_type[idx2]
     different_targetid = targetid[idx1] != targetid[idx2]  # should always be true for combinations
 
-    pos_mask = same_lbg_type & different_targetid #& same_sky_targetid
+    pos_mask = same_lbg_type & different_targetid
     neg_mask = ~same_lbg_type
 
     assert not np.any(pos_mask & neg_mask), "Overlap between positive and negative masks."
@@ -477,3 +477,10 @@ def create_pairs(filename_truth, spectra_list, pixel_list, ratio_neg_pos=2.0, do
     )
 
     return X_all, Y_all
+
+def similarity(model, x1, x2):
+        z1 = model(x1)
+        z2 = model(x2)
+        z1_norm = tf.nn.l2_normalize(z1, axis=1)
+        z2_norm = tf.nn.l2_normalize(z2, axis=1)
+        return tf.reduce_sum(z1_norm * z2_norm, axis=1)

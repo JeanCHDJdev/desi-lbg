@@ -1,5 +1,5 @@
 """
-Store pathing utilities, such as fetching files in the repository
+Store pathing utilities, such as fetching files in the repository.
 """
 
 from pathlib import Path
