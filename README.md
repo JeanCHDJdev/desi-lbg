@@ -2,4 +2,24 @@
 
 ---------
 
-Constrastive learning for DESI LBG redshifts
+Constrastive learning for DESI LBG redshifts. The Idea 
+
+--------------------------------------------
+
+### Installation
+------------
+
+```bash
+git clone https://github.com/JeanCHDJdev/desi-lbg.git
+cd ./desi-lbg
+conda create -n lbg -c conda-forge python=3.10 "tensorflow<2.15" pandas pyarrow fitsio astropy numpy matplotlib scikit-learn scipy black umap-learn ipykernel healpy tqdm Iprogress -y
+conda activate lbg
+pip install black[jupyter]
+pip install -e .
+python -m ipykernel install --user --name lbg --display-name lbg
+cd ..
+git clone https://github.com/ngbusca/QuasarNET.git
+cp desi-lbg/QuasarNET_LBG_utils/* QuasarNET/py/quasarnet
+cd QuasarNET
+pip install -e .
+```
