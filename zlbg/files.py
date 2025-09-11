@@ -55,18 +55,34 @@ class LBGIngestor:
         self.nbins_lin = int((self.l_max - self.l_min) / self.dl)
         self.wave = self.l_min + np.arange(self.nbins_lin) * self.dl
 
-        self.galaxy_types = [
-            "GALAXY",
-            "ELG",
-            "QSO",
-            "LBG",
-            "STAR",
-            "TBD",
-            "NOISE",
-            "weakcont",
-        ]
         self.data_root = get_vi_dir()
         self.classification = classification
+
+        if self.classification == "VI_spectype":
+            self.spectra_types = ["UNKNOWN", "BAD", "ELG", "QSO", "LBG", "STAR"] #, "LBGEA", "LAE",
+            self.map_to_spectra_class = {
+                "GALAXY": "ELG",
+                "ELG": "ELG",
+                "QSO": "QSO",
+                "LBG": "LBG",
+                "LAE": "LBG",
+                "LBGEA": "LBG",
+                "STAR": "STAR",
+                "TBD": "UNKNOWN",
+                "NOISE": "BAD",
+                "WEAKCONT": "UNKNOWN",
+            }
+            self.with_z_crit = ["ELG", "GALAXY", "QSO", "LBG"] #"LAE", "LBGEA"
+        elif self.classification == "VI_CLASS":
+            self.spectra_types = ["UNKNOWN", "BAD", "ELG", "QSO", "LBG"] 
+            self.map_to_spectra_class = {
+                "UNKNOWN": "UNKNOWN",
+                "BAD": "BAD",
+                "ELG": "ELG",
+                "QSO": "QSO",
+                "LBG": "LBG",
+            }
+            self.with_z_crit = ["ELG", "QSO", "LBG"]
 
         self.absorber_IGM = {
             "Halpha": 6562.8,
@@ -301,8 +317,6 @@ class LBGIngestor:
 
     def read_data_desi(self, filename, truth=None, z_lim=2.1, verbose=False):
 
-        classification = self.classification
-
         X, w = self.load_desi_coadd(filename)
         with fitsio.FITS(filename) as h:
             tids = h["FIBERMAP"].read(columns=["TARGETID"])
@@ -317,10 +331,7 @@ class LBGIngestor:
         truth_tids = truth_data["TARGETID"][:]
         z_conf = truth_data["VI_QUALITY"][:]
         z_truth = truth_data["VI_Z"]
-        objclass = truth_data[classification][:]
-
-        self.classification = classification
-        self.galaxy_types = list(set(objclass))
+        objclass = truth_data[self.classification][:]
 
         # Remove any items that don't have a matching truth entry.
         in_truth = np.isin(tids, truth_tids)
@@ -426,57 +437,112 @@ class LBGIngestor:
 
         return tids, X, Y, z
 
+    """
+    def labelize(self, objclass, z, z_conf):
+        if self.classification is None:
+            raise ValueError("classification is not defined")
+        if self.classification == "VI_spectype":
+            elements = list(set(objclass))
+            assert set(elements).issubset(set(self.spectra_types))
+
+            type_with_z_crit = [["ELG", "GALAXY"], ["QSO"], ["LAE"], ["LBG"], ["LBGEA"], ["STAR"]]
+            bad_types = {"NOISE", "BAD"}
+            unknown_types = {"WEAKCONT", "TBD", "UNKNOWN"}
+            valid_z_types = set(g.upper() for group in type_with_z_crit for g in group)
+            elements_with_z_crit = [g.upper() for g in self.spectra_types if g.upper() in valid_z_types]
+            labels = ["UNKNOWN", "BAD"] + elements_with_z_crit
+            label_to_index = {label: idx for idx, label in enumerate(labels)}
+
+            Y = np.zeros((len(objclass), len(labels)), dtype=int)
+            objclass_upper = np.char.upper(objclass)
+            mask_z_conf = z_conf >= 2.5
+
+            # UNKNOWN class
+            mask_unknown = np.isin(objclass_upper, list(unknown_types))
+            Y[mask_unknown, label_to_index["UNKNOWN"]] = 1
+
+            # BAD class
+            mask_bad_type = np.isin(objclass_upper, list(bad_types))
+            mask_low_conf = ~mask_z_conf
+            mask_bad = (mask_bad_type | mask_low_conf) & ~mask_unknown
+            Y[mask_bad, label_to_index["BAD"]] = 1
+
+            for group in type_with_z_crit:
+                for t in group:
+                    label = t.upper()
+                    if label not in elements_with_z_crit:
+                        continue
+                    idx = label_to_index[label]
+                    mask_type = (objclass_upper == label)
+                    mask = mask_type & mask_z_conf & ~mask_bad & ~mask_unknown
+                    Y[mask, idx] = 1
+
+        elif self.classification == "VI_CLASS":
+            Y = np.zeros((objclass.shape[0], 5))
+
+            # UNKNOWN
+            w = objclass == "TBD"
+            Y[w, 0] = 1
+
+            w = (objclass == "ELG") & (z_conf >= 2.5)
+            Y[w, 1] = 1
+            w = (objclass == "QSO") & (z_conf >= 2.5)
+            Y[w, 2] = 1
+            w = (objclass == "LBG") & (z_conf >= 2.5)
+            Y[w, 3] = 1
+            w = z_conf < 2.5
+            Y[w, 4] = 1
+
+        else:
+            raise ValueError(f"Unknown classification {self.classification}")
+
+        assert np.all(Y.sum(axis=1) == 1), "Each sample must belong to exactly one class"
+        return Y
+        """
+    
     def labelize(self, objclass, z, z_conf):
         """
-        Labelize the data into {galaxy_types} classes.
-        Returns labels Y of shape (N, n_classes)
+        Labelize dataset as a one-hot encoding matrix based on the configured classification type.
         """
-        elements = list(set(objclass))
-        assert set(elements).issubset(
-            set(self.galaxy_types)
-        ), "objclass contains unknown galaxy types"
-
-        type_with_z_crit = ["GALAXY", "ELG", "QSO", "LAE", "LBG", "LBGEA"]
-        bad_types = ["NOISE", "BAD", "STAR"]
-        unknown_types = ["WEAKCONT", "TBD", "UNKNOWN"]
-
-        elements_with_z_crit = list(
-            set([g.upper() for g in self.galaxy_types if g.upper() in type_with_z_crit])
-        )
-        types = ["UNKNOWN", "BAD"] + elements_with_z_crit
-        Y = np.zeros((objclass.shape[0], len(types)))
+        if self.classification is None:
+            raise ValueError("classification is not defined")
 
         objclass_upper = np.char.upper(objclass)
+        mapped_classes = np.array([
+            self.map_to_spectra_class.get(cls, "UNKNOWN").upper()
+            for cls in objclass_upper
+        ])
         mask_z_conf = z_conf >= 2.5
 
-        # UNKNOWN sources
-        mask_unknown = np.isin(objclass_upper, unknown_types)
-        Y[mask_unknown, 0] = 1
+        labels = self.spectra_types
+        label_to_index = {label: idx for idx, label in enumerate(labels)}
+        Y = np.zeros((len(objclass), len(labels)), dtype=int)
 
-        # BAD sources
-        mask_bad_type = np.isin(objclass_upper, bad_types)
-        mask_low_conf = ~mask_z_conf
-        mask_bad = mask_bad_type | mask_low_conf & ~mask_unknown
-        Y[mask_bad, 1] = 1
+        # Setup sets for classification logic
+        bad_types = {"BAD", "NOISE"}
+        unknown_types = {"UNKNOWN", "TBD", "WEAKCONT"}
+        z_sensitive_types = set(label.upper() for label in self.with_z_crit)
 
-        # z_conf ≥ 2.5
-        for label in elements_with_z_crit:
-            idx = types.index(label)
-            mask_type = objclass_upper == label
-            mask = mask_type & mask_z_conf & ~mask_bad & ~mask_unknown
-            Y[mask, idx] = 1
+        for i, cls in enumerate(mapped_classes):
+            if cls in unknown_types:
+                label = "UNKNOWN"
+            elif cls in bad_types or cls not in z_sensitive_types or not mask_z_conf[i]:
+                label = "BAD" if "BAD" in label_to_index else "UNKNOWN"
+            elif cls in label_to_index:
+                label = cls
+            else:
+                label = "UNKNOWN"
+            Y[i, label_to_index[label]] = 1
 
-        assert np.all(
-            Y.sum(axis=1) == 1
-        ), "Some samples were labeled more than once or not at all"
+        assert np.all(Y.sum(axis=1) == 1), "Each sample must belong to exactly one class"
         return Y
 
     def show_categories(self, Y):
 
-        if self.galaxy_types is None:
+        if self.spectra_types is None:
             raise ValueError("galaxy_types is not defined")
 
-        for i, g in enumerate(self.galaxy_types):
+        for i, g in enumerate(self.spectra_types):
             print(f"number of {g}s: ", np.sum((Y[:, i] == 1)))
 
         return

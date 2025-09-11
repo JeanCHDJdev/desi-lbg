@@ -386,14 +386,12 @@ if __name__ == "__main__":
     # pair_embeddings_diff = z1_test - z2_test
     # Option 2: Concatenated pairs [z1, z2]
     # pair_embeddings_concat = np.concatenate([z1_test, z2_test], axis=1)
-    pair_embeddings = z1_test - z2_test#np.concatenate([z1_test, z2_test], axis=1)
+    pair_embeddings = z1_test - z2_test  # np.concatenate([z1_test, z2_test], axis=1)
 
     logger.info(f"Running UMAP on {len(pair_embeddings)} pair embeddings...")
     logger.info(f"Pair embedding dimension: {pair_embeddings.shape[1]}")
 
-    reducer = umap.UMAP(
-        n_neighbors=12, min_dist=0.5, n_components=2, metric="cosine"
-    )
+    reducer = umap.UMAP(n_neighbors=12, min_dist=0.5, n_components=2, metric="cosine")
 
     embedding_2d = reducer.fit_transform(pair_embeddings)
 
@@ -457,11 +455,11 @@ if __name__ == "__main__":
     )
     pixel_list = [1, 2, 3, 4]
     n_galaxies_per_pixel = len(cat_test)
-    n_pixels = len(pixel_list) 
+    n_pixels = len(pixel_list)
 
     # Repeat catalog properties for each template
     z_simu_test = np.tile(cat_test["TRUE_Z"], n_pixels)
-    r_mag_test = np.tile(cat_test["MAG_R"], n_pixels) 
+    r_mag_test = np.tile(cat_test["MAG_R"], n_pixels)
     targetid_test = np.tile(cat_test["TARGETID"], n_pixels)
     sky_targetid_test = np.tile(cat_test["SKY_TARGETID"], n_pixels)
 
@@ -471,9 +469,9 @@ if __name__ == "__main__":
     galaxy_embeddings = encoder(X_test_all[:, :, np.newaxis]).numpy()
 
     reducer_galaxies = umap.UMAP(
-        n_neighbors=12, 
-        min_dist=0.7, 
-        n_components=2, 
+        n_neighbors=12,
+        min_dist=0.7,
+        n_components=2,
         metric="cosine",
     )
 
@@ -485,51 +483,51 @@ if __name__ == "__main__":
     # Plot 1: Color by redshift
     plt.subplot(2, 2, 1)
     scatter1 = plt.scatter(
-        galaxy_embedding_2d[:, 0], 
-        galaxy_embedding_2d[:, 1], 
-        c=z_simu_test, 
-        cmap='viridis', 
-        s=3, 
-        alpha=0.7
+        galaxy_embedding_2d[:, 0],
+        galaxy_embedding_2d[:, 1],
+        c=z_simu_test,
+        cmap="viridis",
+        s=3,
+        alpha=0.7,
     )
-    plt.colorbar(scatter1, label='Redshift')
-    plt.xlabel('UMAP 1')
-    plt.ylabel('UMAP 2')
-    plt.title('Galaxies Colored by Redshift')
+    plt.colorbar(scatter1, label="Redshift")
+    plt.xlabel("UMAP 1")
+    plt.ylabel("UMAP 2")
+    plt.title("Galaxies Colored by Redshift")
     plt.grid(True, alpha=0.3)
 
     # Plot 2: Color by r-band magnitude
     plt.subplot(2, 2, 2)
     scatter2 = plt.scatter(
-        galaxy_embedding_2d[:, 0], 
-        galaxy_embedding_2d[:, 1], 
-        c=r_mag_test, 
-        cmap='plasma', 
-        s=3, 
-        alpha=0.7
+        galaxy_embedding_2d[:, 0],
+        galaxy_embedding_2d[:, 1],
+        c=r_mag_test,
+        cmap="plasma",
+        s=3,
+        alpha=0.7,
     )
-    plt.colorbar(scatter2, label='r-band Magnitude')
-    plt.xlabel('UMAP 1')
-    plt.ylabel('UMAP 2')
-    plt.title('Galaxies Colored by Magnitude')
+    plt.colorbar(scatter2, label="r-band Magnitude")
+    plt.xlabel("UMAP 1")
+    plt.ylabel("UMAP 2")
+    plt.title("Galaxies Colored by Magnitude")
     plt.grid(True, alpha=0.3)
 
     # Plot 3: Color by LBG template type
     plt.subplot(2, 2, 3)
-    colors_template = ['red', 'blue', 'green', 'purple']
+    colors_template = ["red", "blue", "green", "purple"]
     for i, pix in enumerate(pixel_list):
         mask = pixel_labels == pix
         plt.scatter(
-            galaxy_embedding_2d[mask, 0], 
-            galaxy_embedding_2d[mask, 1], 
+            galaxy_embedding_2d[mask, 0],
+            galaxy_embedding_2d[mask, 1],
             c=colors_template[i % len(colors_template)],
-            s=3, 
+            s=3,
             alpha=0.7,
-            label=f'Template {pix} (n={np.sum(mask)})'
+            label=f"Template {pix} (n={np.sum(mask)})",
         )
-    plt.xlabel('UMAP 1')
-    plt.ylabel('UMAP 2')
-    plt.title('Galaxies Colored by Template Type')
+    plt.xlabel("UMAP 1")
+    plt.ylabel("UMAP 2")
+    plt.title("Galaxies Colored by Template Type")
     plt.legend(fontsize=8)
     plt.grid(True, alpha=0.3)
 
@@ -537,8 +535,14 @@ if __name__ == "__main__":
     plt.subplot(2, 2, 4)
 
     # Plot all galaxies as background
-    plt.scatter(galaxy_embedding_2d[:, 0], galaxy_embedding_2d[:, 1], 
-               c='lightgray', s=2, alpha=0.3, label='All galaxies')
+    plt.scatter(
+        galaxy_embedding_2d[:, 0],
+        galaxy_embedding_2d[:, 1],
+        c="lightgray",
+        s=2,
+        alpha=0.3,
+        label="All galaxies",
+    )
 
     # For the pair connections, we need to map pair indices back to galaxy indices
     # This is tricky because pairs were created from X_test_all, but we need to find
@@ -553,39 +557,55 @@ if __name__ == "__main__":
 
     # Sample some positive pairs to avoid overcrowding
     n_pairs_to_show = min(100, len(pos_pair_indices))
-    sampled_pos_pairs = np.random.choice(pos_pair_indices, n_pairs_to_show, replace=False)
+    sampled_pos_pairs = np.random.choice(
+        pos_pair_indices, n_pairs_to_show, replace=False
+    )
 
     # For each sampled positive pair, find the closest matches in galaxy_embedding_2d
     from sklearn.metrics.pairwise import cosine_similarity
 
     for pair_idx in sampled_pos_pairs:
         # Get embeddings for this pair
-        z1_pair = z1_test_pairs[pair_idx:pair_idx+1]  # Shape: (1, 128)
-        z2_pair = z2_test_pairs[pair_idx:pair_idx+1]  # Shape: (1, 128)
-        
+        z1_pair = z1_test_pairs[pair_idx : pair_idx + 1]  # Shape: (1, 128)
+        z2_pair = z2_test_pairs[pair_idx : pair_idx + 1]  # Shape: (1, 128)
+
         # Find closest matches in galaxy_embeddings
         sim1 = cosine_similarity(z1_pair, galaxy_embeddings)[0]
         sim2 = cosine_similarity(z2_pair, galaxy_embeddings)[0]
-        
+
         idx1 = np.argmax(sim1)
         idx2 = np.argmax(sim2)
-        
+
         # Only draw line if we found good matches and they're different points
         if sim1[idx1] > 0.99 and sim2[idx2] > 0.99 and idx1 != idx2:
-            plt.plot([galaxy_embedding_2d[idx1, 0], galaxy_embedding_2d[idx2, 0]], 
-                     [galaxy_embedding_2d[idx1, 1], galaxy_embedding_2d[idx2, 1]], 
-                     'red', alpha=0.4, linewidth=0.8)
-            
-            # Highlight the connected points
-            plt.scatter(galaxy_embedding_2d[idx1, 0], galaxy_embedding_2d[idx1, 1], 
-                       c='red', s=15, alpha=0.8)
-            plt.scatter(galaxy_embedding_2d[idx2, 0], galaxy_embedding_2d[idx2, 1], 
-                       c='darkred', s=15, alpha=0.8)
+            plt.plot(
+                [galaxy_embedding_2d[idx1, 0], galaxy_embedding_2d[idx2, 0]],
+                [galaxy_embedding_2d[idx1, 1], galaxy_embedding_2d[idx2, 1]],
+                "red",
+                alpha=0.4,
+                linewidth=0.8,
+            )
 
-    plt.xlabel('UMAP 1')
-    plt.ylabel('UMAP 2')
-    plt.title(f'Positive Pairs Connected by Lines (n={n_pairs_to_show})')
-    plt.legend(['All galaxies', 'Positive pairs'], fontsize=8)
+            # Highlight the connected points
+            plt.scatter(
+                galaxy_embedding_2d[idx1, 0],
+                galaxy_embedding_2d[idx1, 1],
+                c="red",
+                s=15,
+                alpha=0.8,
+            )
+            plt.scatter(
+                galaxy_embedding_2d[idx2, 0],
+                galaxy_embedding_2d[idx2, 1],
+                c="darkred",
+                s=15,
+                alpha=0.8,
+            )
+
+    plt.xlabel("UMAP 1")
+    plt.ylabel("UMAP 2")
+    plt.title(f"Positive Pairs Connected by Lines (n={n_pairs_to_show})")
+    plt.legend(["All galaxies", "Positive pairs"], fontsize=8)
     plt.grid(True, alpha=0.3)
 
     plt.tight_layout()
@@ -593,7 +613,7 @@ if __name__ == "__main__":
         data_dir / "models" / "plots" / f"umap_galaxies_{datetime_tag}.png", dpi=300
     )
     plt.show()
-    
+
     logger.info("=" * 50)
     logger.info("CONTRASTIVE LEARNING SUMMARY")
     logger.info("=" * 50)
@@ -604,3 +624,93 @@ if __name__ == "__main__":
     logger.info(f"Average similarity - Negative: {neg_sim_mean:.3f}")
     logger.info(f"Separation gap: {separation:.3f}")
     logger.info("=" * 50)
+
+
+def create_list_of_pairs(filename_truth, spectra_list, pixel_list, ratio_neg_pos=2.0):
+    """
+    Create pairs for contrastive learning.
+    Positive pairs: same template type (lbg_type), redshift can differ
+    Negative pairs: everything else
+    """
+    X_pos, Y_pos = [], []
+    X_neg, Y_neg = [], []
+
+    cat = fitsio.read(filename_truth, ext=1)
+    z_simu = np.tile(cat["TRUE_Z"], len(pixel_list))
+    lbg_type = np.repeat(np.array(pixel_list), cat["TRUE_Z"].size)
+    l_max = z_simu.size
+    r = np.tile(cat["MAG_R"], len(pixel_list))
+    targetid = np.tile(cat["TARGETID"], len(pixel_list))
+    sky_targetid = np.tile(cat["SKY_TARGETID"], len(pixel_list))
+
+    assert len(spectra_list) == l_max, "Spectra list length mismatch."
+    assert len(z_simu) == l_max, "Redshift array length mismatch."
+    assert len(lbg_type) == l_max, "LBG type array length mismatch."
+    assert len(targetid) == l_max, "Target ID array length mismatch."
+    assert len(sky_targetid) == l_max, "Sky Target ID array length mismatch."
+
+    total_comparisons = l_max * l_max
+
+    with tqdm(total=total_comparisons, desc="Creating pairs") as pbar:
+
+        for z_1, tid_1, sky_tid_1, lbg_1, spectrum_1 in zip(
+            z_simu, targetid, sky_targetid, lbg_type, spectra_list
+        ):
+            for z_2, tid_2, sky_tid_2, lbg_2, spectrum_2 in zip(
+                z_simu, targetid, sky_targetid, lbg_type, spectra_list
+            ):
+                pbar.update(1)
+                # skip identical spectra
+                if tid_1 == tid_2:
+                    continue
+                # + pair: same sky_targetid and same lbg_type
+                if (
+                    (tid_1 != tid_2)  # should already be verified
+                    and (sky_tid_1 == sky_tid_2)
+                    and (lbg_1 == lbg_2)
+                ):
+                    Y_pos.append(1)
+                    X_pos.append([spectrum_1, spectrum_2])
+                # - pair: different sky_targetid or different lbg_type
+                elif lbg_1 != lbg_2:
+                    Y_neg.append(0)
+                    X_neg.append([spectrum_1, spectrum_2])
+
+    X_pos = np.array(X_pos)
+    Y_pos = np.array(Y_pos)
+    X_neg = np.array(X_neg)
+    Y_neg = np.array(Y_neg)
+    assert len(X_pos) > 0, "No positive pairs found."
+    assert len(X_neg) > 0, "No negative pairs found."
+
+    n_pos = len(Y_pos)
+    n_neg = len(Y_neg)
+
+    if ratio_neg_pos is not None:
+        # one can tune here the number of pairs provided
+        max_samples = min(int(ratio_neg_pos * n_pos), n_neg)
+
+        if n_pos > max_samples:
+            indices = np.random.choice(n_pos, max_samples, replace=False)
+            X_pos = X_pos[indices]
+            Y_pos = Y_pos[indices]
+
+        if n_neg > max_samples:
+            indices = np.random.choice(n_neg, max_samples, replace=False)
+            X_neg = X_neg[indices]
+            Y_neg = Y_neg[indices]
+
+    X_all = np.concatenate([X_pos, X_neg], axis=0)
+    Y_all = np.concatenate([Y_pos, Y_neg], axis=0)
+
+    indices = np.random.permutation(len(Y_all))
+    X_all = X_all[indices]
+    Y_all = Y_all[indices]
+
+    print(f"number of positive pairs = {len(Y_pos)}")
+    print(f"number of negative pairs = {len(Y_neg)}")
+    print(
+        f"final counts: positives = {np.sum(Y_all)}, negatives = {len(Y_all) - np.sum(Y_all)}"
+    )
+
+    return X_all, Y_all

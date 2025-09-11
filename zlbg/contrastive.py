@@ -96,7 +96,7 @@ class ContrastiveLearning:
         pair_labels: [N_pairs] array of 0/1 labels (1 = positive pair)
         """
         model = self.model
-        x1 = x[pairs[:, 0]]
+        x1 = x[pairs[:, 0]] #[:, :, np.newaxis]
         x2 = x[pairs[:, 1]]
 
         optimizer = Adam(learning_rate=learning_rate)
@@ -181,7 +181,7 @@ class ContrastiveLearning:
         """
         return spectra
 
-    def prepare_data(self, spectras, tids, labels, ratio_neg_pos=None, downsample=1):
+    def prepare_data(self, spectras, tids, labels, ratio_neg_pos=None, downsample=1, ignore_labels=[0, 1]):
         """
         Prepares data for contrastive learning (SupCon).
 
@@ -190,6 +190,9 @@ class ContrastiveLearning:
             tids: list/array of source IDs (used to map augmented samples)
             labels: list/array of class labels corresponding to tids
             ratio_neg_pos: float or None, number of negative pairs per positive pair (e.g., 1.0 means 1:1)
+            downsample: float in (0, 1], fraction of pairs to keep
+            ignore_labels: list of labels to ignore when creating pairs (e.g., [0, 1] for UNKNOWN, BAD). These will be excluded
+            from the dataset in training.
 
         Returns:
             aug_spectra: array of augmented spectra
@@ -197,27 +200,24 @@ class ContrastiveLearning:
             pairs: [N_pairs, 2] array of (i, j) index pairs
             pair_labels: [N_pairs] array of 0/1 labels (1 = positive pair)
         """
-        aug_spectra, aug_tids = self.create_augmented_data(spectras, tids, n_augment=1)
-        aug_tids = np.array(aug_tids)
+        aug_spectra_all, aug_tids_all = self.create_augmented_data(spectras, tids, n_augment=1)
+        aug_tids_all = np.array(aug_tids_all)
 
         tid_to_label = {tid: label for tid, label in zip(tids, labels)}
-        aug_labels = np.array([tid_to_label[tid] for tid in aug_tids])
+        aug_labels_all = np.array([tid_to_label[tid] for tid in aug_tids_all])
+        
+        mask_ignore = np.all(aug_labels_all[:, ignore_labels] == 0, axis=1)
+        aug_spectra = aug_spectra_all[mask_ignore]
+        aug_tids = aug_tids_all[mask_ignore]
+        aug_labels = aug_labels_all[mask_ignore]
 
         i_indices, j_indices = np.triu_indices(len(aug_tids), k=1)
 
-        print("aug_tids shape:", aug_tids.shape)
-        print("aug_tids dtype:", aug_tids.dtype)
-        print("aug_tids[0]:", aug_tids[0])
-        print(i_indices.shape, j_indices.shape)
-        print("i_indices[0]:", i_indices[0])
-        print("j_indices[0]:", j_indices[0])
-        print("aug_labels shape:", aug_labels.shape)
-        print("aug_labels dtype:", aug_labels.dtype)
-        print("aug_labels[0]:", aug_labels[0])
+        eq_tids = aug_tids[i_indices] == aug_tids[j_indices]
+        eq_labels = np.all(aug_labels[i_indices] == aug_labels[j_indices], axis=1)
 
         pair_labels = (
-            (aug_tids[i_indices] == aug_tids[j_indices])
-            | np.all(aug_labels[i_indices] == aug_labels[j_indices], axis=1)
+            eq_tids & eq_labels
         ).astype(int)
         pairs = np.stack([i_indices, j_indices], axis=1)
 
@@ -328,7 +328,6 @@ def create_pairs(
     idx1, idx2 = pair_indices[:, 0], pair_indices[:, 1]
     print(f"Total pairs generated: {len(pair_indices)}")
 
-    same_sky_targetid = sky_targetid[idx1] == sky_targetid[idx2]
     same_lbg_type = lbg_type[idx1] == lbg_type[idx2]
     different_targetid = (
         targetid[idx1] != targetid[idx2]
