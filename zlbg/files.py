@@ -15,10 +15,6 @@ def get_base_dir() -> Path:
 
 
 def get_data_dir() -> Path:
-    return get_base_dir() / "data"
-
-
-def get_vi_dir() -> Path:
     return get_base_dir() / "datasets"
 
 
@@ -28,7 +24,7 @@ class LBGIngestor:
     """
 
     def __init__(
-        self, l_min=3600.0, l_max=10000.0, dl=0.8 * 10, classification="VI_spectype"
+        self, l_min=3600.0, l_max=10000.0, dl=8, classification="VI_spectype", random_state=1
     ) -> None:
         """
         Initialize the LBGReader utility class.
@@ -40,13 +36,14 @@ class LBGIngestor:
         l_max : float
             Maximum wavelength for the wavelength grid. Default is 10000.0.
         dl : float
-            Wavelength bin size for the wavelength grid. Default is 8.0.
+            Wavelength bin size for the wavelength grid. Default is 8.0. (Angstroms)
         classification : str
             The column name in the truth table that contains the object classification. Default is 'VI_spectype'.
         Returns
         -------
         None
         """
+        self.rng = np.random.default_rng(random_state)
 
         # linear grid
         self.l_min = l_min
@@ -55,24 +52,24 @@ class LBGIngestor:
         self.nbins_lin = int((self.l_max - self.l_min) / self.dl)
         self.wave = self.l_min + np.arange(self.nbins_lin) * self.dl
 
-        self.data_root = get_vi_dir()
+        self.data_root = get_data_dir()
         self.classification = classification
 
         if self.classification == "VI_spectype":
-            self.spectra_types = ["UNKNOWN", "BAD", "ELG", "QSO", "LBG", "STAR"] #, "LBGEA", "LAE",
+            self.spectra_types = ["UNKNOWN", "BAD", "ELG", "QSO", "LBG", "LBGEA", "LAE", "STAR"] #,
             self.map_to_spectra_class = {
                 "GALAXY": "ELG",
                 "ELG": "ELG",
                 "QSO": "QSO",
                 "LBG": "LBG",
-                "LAE": "LBG",
-                "LBGEA": "LBG",
+                "LAE": "LAE",
+                "LBGEA": "LBGEA",
                 "STAR": "STAR",
                 "TBD": "UNKNOWN",
                 "NOISE": "BAD",
                 "WEAKCONT": "UNKNOWN",
             }
-            self.with_z_crit = ["ELG", "GALAXY", "QSO", "LBG"] #"LAE", "LBGEA"
+            self.with_z_crit = ["ELG", "GALAXY", "QSO", "LBG", "LAE", "LBGEA"]
         elif self.classification == "VI_CLASS":
             self.spectra_types = ["UNKNOWN", "BAD", "ELG", "QSO", "LBG"] 
             self.map_to_spectra_class = {
@@ -364,6 +361,8 @@ class LBGIngestor:
             tids_p, X_p, Y_p, z_p = self.read_data_desi(
                 filename=filename_spectra, truth=truth
             )
+        else:
+            raise FileNotFoundError(f"{filename_spectra} not found")
 
         tids = np.array(tids_p)
         X = np.array(X_p)
@@ -374,17 +373,17 @@ class LBGIngestor:
 
     def read_pixels_desi(self, prefix, suffix, pixel_list, truth):
 
-        one_pixel = 0
+        one_pixel = False
         for pix in pixel_list:
             tids_p, X_p, Y_p, z_p = self.read_one_pixel_desi(
                 prefix=prefix, suffix=suffix, pixel=pix, truth=truth
             )
-            if one_pixel == 0:
+            if not one_pixel:
                 tids = np.array(tids_p)
                 X = np.array(X_p)
                 Y = np.array(Y_p)
                 z = np.array(z_p)
-                one_pixel = 1
+                one_pixel = True
             else:
                 tids = np.concatenate((tids_p, tids), axis=0)
                 X = np.concatenate((X_p, X), axis=0)
@@ -403,6 +402,8 @@ class LBGIngestor:
                     filename=filename_spectra,
                     truth=truth,
                 )
+            else:
+                print(f"{filename_spectra} not found")
             if tids_p.size != 0:
                 if one_petal == 0:
                     tids = np.array(tids_p)
@@ -437,68 +438,19 @@ class LBGIngestor:
 
         return tids, X, Y, z
 
-    """
-    def labelize(self, objclass, z, z_conf):
-        if self.classification is None:
-            raise ValueError("classification is not defined")
-        if self.classification == "VI_spectype":
-            elements = list(set(objclass))
-            assert set(elements).issubset(set(self.spectra_types))
-
-            type_with_z_crit = [["ELG", "GALAXY"], ["QSO"], ["LAE"], ["LBG"], ["LBGEA"], ["STAR"]]
-            bad_types = {"NOISE", "BAD"}
-            unknown_types = {"WEAKCONT", "TBD", "UNKNOWN"}
-            valid_z_types = set(g.upper() for group in type_with_z_crit for g in group)
-            elements_with_z_crit = [g.upper() for g in self.spectra_types if g.upper() in valid_z_types]
-            labels = ["UNKNOWN", "BAD"] + elements_with_z_crit
-            label_to_index = {label: idx for idx, label in enumerate(labels)}
-
-            Y = np.zeros((len(objclass), len(labels)), dtype=int)
-            objclass_upper = np.char.upper(objclass)
-            mask_z_conf = z_conf >= 2.5
-
-            # UNKNOWN class
-            mask_unknown = np.isin(objclass_upper, list(unknown_types))
-            Y[mask_unknown, label_to_index["UNKNOWN"]] = 1
-
-            # BAD class
-            mask_bad_type = np.isin(objclass_upper, list(bad_types))
-            mask_low_conf = ~mask_z_conf
-            mask_bad = (mask_bad_type | mask_low_conf) & ~mask_unknown
-            Y[mask_bad, label_to_index["BAD"]] = 1
-
-            for group in type_with_z_crit:
-                for t in group:
-                    label = t.upper()
-                    if label not in elements_with_z_crit:
-                        continue
-                    idx = label_to_index[label]
-                    mask_type = (objclass_upper == label)
-                    mask = mask_type & mask_z_conf & ~mask_bad & ~mask_unknown
-                    Y[mask, idx] = 1
-
-        elif self.classification == "VI_CLASS":
-            Y = np.zeros((objclass.shape[0], 5))
-
-            # UNKNOWN
-            w = objclass == "TBD"
-            Y[w, 0] = 1
-
-            w = (objclass == "ELG") & (z_conf >= 2.5)
-            Y[w, 1] = 1
-            w = (objclass == "QSO") & (z_conf >= 2.5)
-            Y[w, 2] = 1
-            w = (objclass == "LBG") & (z_conf >= 2.5)
-            Y[w, 3] = 1
-            w = z_conf < 2.5
-            Y[w, 4] = 1
-
-        else:
-            raise ValueError(f"Unknown classification {self.classification}")
-
-        assert np.all(Y.sum(axis=1) == 1), "Each sample must belong to exactly one class"
-        return Y
+    def which_type(self, Y, types):
         """
+        Return a boolean array indicating which samples belong to any of the specified types.
+        Parameters
+        ----------
+        Y : numpy.ndarray
+            One-hot encoded label matrix of shape (nsamples, nspectra_types).
+        types : list of str
+            List of spectral types to check for (e.g., ["LBG", "LAE", "LBGEA"]).
+        """
+        assert np.all(np.isin(types, self.spectra_types)), "types not in spectra_types"
+        idx = [self.spectra_types.index(t) for t in types]
+        return (Y[:, idx] == 1).any(axis=1)
     
     def labelize(self, objclass, z, z_conf):
         """
@@ -537,6 +489,45 @@ class LBGIngestor:
         assert np.all(Y.sum(axis=1) == 1), "Each sample must belong to exactly one class"
         return Y
 
+    def train_test_split(self, no_train_tids_lbgs, tids, Y, test_size=0.2):
+        """
+        Split the dataset into training and testing sets based on provided TARGETIDs.
+        """
+        label_names = self.spectra_types
+        idx_lbgs = [label_names.index(n) for n in ["LBG", "LAE", "LBGEA"]]
+        idx_bad_unknown = [label_names.index(n) for n in ["BAD", "UNKNOWN"]]
+        idx_contaminants = [label_names.index(n) for n in ["ELG", "QSO", "STAR"]]
+
+        is_lbg = (Y[:, idx_lbgs] == 1).any(axis=1)
+        is_bad_or_unknown = (Y[:, idx_bad_unknown] == 1).any(axis=1)
+        is_contaminant = (Y[:, idx_contaminants] == 1).any(axis=1)
+        assert np.all(is_lbg | is_bad_or_unknown | is_contaminant), "Some objects are neither LBG, bad/unknown, or contaminants!"
+
+        is_lbg_train = is_lbg & ~np.isin(tids, no_train_tids_lbgs)
+
+        random_split = self.rng.random(len(tids))
+        is_contaminant_test = is_contaminant & (random_split < test_size)
+        is_contaminant_train = is_contaminant & ~is_contaminant_test
+
+        is_test = is_bad_or_unknown | is_contaminant_test | np.isin(tids, no_train_tids_lbgs)
+        is_train = is_lbg_train | is_contaminant_train
+
+        assert np.all(~(is_train & is_test)), "Training and test sets overlap!"
+        assert np.all(is_train | is_test), "Some objects are neither in training nor test sets!"
+
+        return is_train, is_test
+
+    def pixel_to_spectype(self, pixel):
+        if pixel == 0:
+            return "LAE"
+        if pixel == 1:
+            return "LBG"
+        if pixel == 2:
+            return "LBGEA"
+        if pixel == 3:
+            return "LBGEA"
+        
+
     def show_categories(self, Y):
 
         if self.spectra_types is None:
@@ -547,10 +538,12 @@ class LBGIngestor:
 
         return
 
-    def request_sample(self, sample="VI", dataset="", path_lists=False):
+    def request_sample(self, sample="VI"):
         """
-        Request a specific sample from the datasets
+        Request a specific sample from the datasets.
         """
+        vi_dir = get_data_dir()
+
         prefix_list = []
         suffix_list = []
         truth_list = []
@@ -628,9 +621,37 @@ class LBGIngestor:
                 )
                 suffix_list.append("-80607-1x_depth-" + str(subset) + ".fits")
                 truth_list.append(self.data_root / "VI_QSO_for_CNN_LBG.fits")
+        
+        elif 'Sim LBG' in sample:
+            if 'all' in sample:
+                sample = 'even odd'
+            pixel_list = [0, 1, 2, 3]
+            prefix_list.append('/global/cfs/cdirs/desi/users/raichoor/laelbg/simulated_LBGs/coadd-')
+            prefix = str(vi_dir / "simu_coadd_new/coadd-lbg-")
+            suffix = "-120min-22.5mag24.5-dmag0.5-2.0z4.5.fits"
+            tids_even, tids_odd = None, None
+            if 'even' in sample:
+                truth = str(vi_dir / "simu_coadd_new/lbg_0_even_100_300.fits")
+                tids_even, X_even, Y_even, z_even = self.read_pixels_desi(
+                    prefix, suffix, pixel_list, truth
+                )
+            if 'odd' in sample:
+                pixel_list = [0, 1, 2, 3]
+                truth = str(vi_dir / "simu_coadd_new/lbg_0_odd_100_300.fits")
+                tids_odd, X_odd, Y_odd, z_odd = self.read_pixels_desi(
+                    prefix, suffix, pixel_list, truth
+                )
+            if tids_even is not None and tids_odd is not None:
+                tids = np.concatenate((tids_even, tids_odd), axis=0)
+                X = np.concatenate((X_even, X_odd), axis=0)
+                Y = np.concatenate((Y_even, Y_odd), axis=0)
+                z = np.concatenate((z_even, z_odd), axis=0)
+            elif tids_even is not None:
+                tids, X, Y, z = tids_even, X_even, Y_even, z_even
+            elif tids_odd is not None:
+                tids, X, Y, z = tids_odd, X_odd, Y_odd, z_odd
+            return tids, X, Y, z
 
-        if path_lists:
-            return (prefix_list, suffix_list, truth_list)
         return self.read_tiles_desi(prefix_list, suffix_list, truth_list)
 
     def box_offset(self, z, line="LYA", nboxes=13):
