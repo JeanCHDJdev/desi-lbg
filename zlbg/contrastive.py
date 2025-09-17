@@ -52,7 +52,7 @@ class ContrastiveLearning:
         z2_norm = tf.nn.l2_normalize(z2, axis=1)
         return tf.reduce_sum(z1_norm * z2_norm, axis=1) / self.temperature
 
-    def supcon_loss(self, embeddings, labels, weight_matrix=None):
+    def supcon_loss_lsup_out(self, embeddings, labels, weight_matrix=None):
         """
         Supervised contrastive loss, allowing for multiple positives per anchor.
         Args :
@@ -85,72 +85,58 @@ class ContrastiveLearning:
 
         return tf.reduce_mean(loss)
 
-    def train_contrastive_model(
-        self, x, pairs, pair_labels, epochs=10, batch_size=32, learning_rate=0.001, weight_matrix=None
-    ):
+    def supcon_loss(self, embeddings, labels, weight_matrix=None):
         """
-        Train the contrastive learning model.
-        x: [N_samples, ...] input spectra
-        pairs: [N_pairs, 2] array of (i, j) index pairs
-        pair_labels: [N_pairs] array of 0/1 labels (1 = positive pair)
+        Implements Equation (2) from Khosla et al. (2020): SupCon with averaging outside the log,
+        optionally using a class-wise weight matrix [num_classes x num_classes] to control attraction strength.
+
+        Args:
+            embeddings: [batch_size, embedding_dim]
+            labels: [batch_size] int32
+            weight_matrix: [num_classes, num_classes] optional float32 matrix. 
+                        weight_matrix[i, j] = weight for anchor of class i and positive of class j.
+                        is a float32 tensor.
+        Returns:
+            Scalar loss.
         """
-        ### This function is closer to InfoNCE or NT-Xent loss where we consider pairs of samples
-        ### rather than the full batch as in SupCon loss.
-        model = self.model
-        x1 = x[pairs[:, 0]] 
-        x2 = x[pairs[:, 1]]
+        temperature = self.temperature
+        batch_size = tf.shape(embeddings)[0]
+        embeddings = tf.math.l2_normalize(embeddings, axis=1)
 
-        optimizer = Adam(learning_rate=learning_rate)
-        losses = []
-        n_samples = len(pair_labels)
-        n_batches = n_samples // batch_size
+        # [B, B] similarity matrix
+        sim_matrix = tf.matmul(embeddings, embeddings, transpose_b=True) / temperature
 
-        for epoch in range(epochs):
-            print(f"\nEpoch {epoch+1}/{epochs}")
-            epoch_losses = []
+        # Remove self-similarity
+        self_mask = 1.0 - tf.eye(batch_size)
+        sim_matrix_no_self = sim_matrix * self_mask
 
-            indices = self.rng.permutation(n_samples)
-            x1_shuffle = x1[indices]
-            x2_shuffle = x2[indices]
-            labels_shuffle = pair_labels[indices]
+        # Build positive pair mask
+        labels = tf.reshape(labels, [-1, 1])  # [B, 1]
+        mask_pos = tf.cast(tf.equal(labels, tf.transpose(labels)), tf.float32)
+        mask_pos = mask_pos * self_mask  # [B, B]
 
-            with tqdm(total=n_batches, desc=f"Training") as pbar:
-                for i in range(n_batches):
-                    start_idx = i * batch_size
-                    end_idx = start_idx + batch_size
+        exp_sim = tf.exp(sim_matrix_no_self)
+        denom = tf.reduce_sum(exp_sim, axis=1, keepdims=True) + 1e-9  # [B, 1]
+        log_prob = sim_matrix - tf.math.log(denom)  # [B, B]
 
-                    batch_x1 = x1_shuffle[start_idx:end_idx]
-                    batch_x2 = x2_shuffle[start_idx:end_idx]
-                    batch_labels = labels_shuffle[start_idx:end_idx]
+        if weight_matrix is not None:  # [C, C]
+            anchor_labels = tf.squeeze(labels, axis=1)  # [B]
+            positive_labels = tf.squeeze(tf.transpose(labels), axis=0)  # [B]
 
-                    with tf.GradientTape() as tape:
-                        z1 = model(batch_x1, training=True)  # encoded spectra
-                        z2 = model(batch_x2, training=True)  # encoded spectra
+            anchor_weights = tf.gather(weight_matrix, anchor_labels)         # [B, C]
+            pairwise_weights = tf.gather(anchor_weights, positive_labels, axis=1)  # [B, B]
+        else:
+            pairwise_weights = tf.ones_like(log_prob)
 
-                        embeddings = tf.concat([z1, z2], axis=0)
+        loss_matrix = -log_prob * mask_pos * pairwise_weights  # [B, B]
+        num_positives = tf.reduce_sum(mask_pos, axis=1)  # [B]
+        loss_per_sample = tf.reduce_sum(loss_matrix, axis=1) / (num_positives + 1e-9)
 
-                        batch_size_actual = tf.shape(z1)[0]
-                        labels_z1 = tf.range(batch_size_actual)
-                        labels_z2 = tf.where(
-                            tf.cast(batch_labels, tf.bool),
-                            labels_z1,
-                            labels_z1 + batch_size_actual,
-                        )
-                        combined_labels = tf.concat([labels_z1, labels_z2], axis=0)
+        # Average only over samples with positives
+        n_pos_mask = tf.cast(num_positives > 0, tf.float32)
+        loss = tf.reduce_sum(loss_per_sample * n_pos_mask) / tf.reduce_sum(n_pos_mask)
 
-                        loss = self.compute_loss(embeddings, combined_labels, weight_matrix=weight_matrix)
-
-                    gradients = tape.gradient(loss, model.trainable_variables)
-                    optimizer.apply_gradients(zip(gradients, model.trainable_variables))
-
-                    epoch_losses.append(float(loss))
-                    pbar.set_postfix({"loss": f"{float(loss):.4f}"})
-                    pbar.update(1)
-
-            avg_loss = np.mean(epoch_losses)
-            losses.append(avg_loss)
-
-        return losses
+        return loss
     
     def train(
         self, 
@@ -158,7 +144,7 @@ class ContrastiveLearning:
         y, 
         z,
         epochs=10, 
-        batch_size=32, 
+        batch_size=128, 
         learning_rate=0.001, 
         weight_matrix=None, 
         alpha=1.0
@@ -180,6 +166,8 @@ class ContrastiveLearning:
 
         n_samples = len(x)
         n_batches = n_samples // batch_size
+
+        weight_matrix = tf.convert_to_tensor(weight_matrix, dtype=tf.float32) if weight_matrix is not None else None
 
         for epoch in range(epochs):
             print(f"\nEpoch {epoch+1}/{epochs}")
@@ -365,6 +353,49 @@ def twin_encoder(input_shape, reg_conv=0.0, reg_fc=0, verbose=False) -> Model:
 
     return model
 
+def twin_encoder_v2(input_shape, reg_conv=1e-4, reg_fc=1e-3, dropout_rate=0.3, verbose=False) -> Model:
+    X_input = Input(input_shape)
+    X = X_input
+
+    # Shared backbone (e.g, the encoder)
+    nlayers = 4
+    nfilters_max = 100
+    filter_size = 10
+    strides = 2
+    for stage in range(nlayers):
+        X = Conv1D(
+            nfilters_max,
+            filter_size,
+            strides=strides,
+            name=f"conv_{stage+1}",
+            kernel_initializer=glorot_uniform(),
+            kernel_regularizer=regularizers.l2(reg_conv),
+        )(X)
+        X = BatchNormalization(axis=-1)(X)
+        X = Activation("relu")(X)
+
+
+    X = Flatten()(X)
+    X = Dense(nfilters_max, activation="linear", name="fc_common")(X)
+    X = BatchNormalization()(X)
+    X = Activation("relu", name="fc_activation")(X)
+    
+    # Task-specific branches
+    # Classification branch
+    cls_features = Dense(256, activation='relu', kernel_regularizer=regularizers.l2(reg_fc))(X)
+    cls_features = Dropout(dropout_rate)(cls_features)
+    embeddings = Dense(256, activation=None, name="embeddings")(cls_features)
+    
+    # Redshift branch  
+    reg_features = Dense(128, activation='relu', kernel_regularizer=regularizers.l2(reg_fc))(X)
+    reg_features = Dropout(dropout_rate)(reg_features)
+    redshift = Dense(1, activation='linear', name="redshift")(reg_features)
+
+    model = Model(inputs=X_input, outputs=[embeddings, redshift])
+    if verbose:
+        model.summary()
+
+    return model 
 
 def create_pairs(
     filename_truth, spectra_list, pixel_list, ratio_neg_pos=2.0, downsample=1, seed=42
@@ -467,3 +498,68 @@ def similarity(model, x1, x2):
         z1_norm = tf.nn.l2_normalize(z1, axis=1)
         z2_norm = tf.nn.l2_normalize(z2, axis=1)
         return tf.reduce_sum(z1_norm * z2_norm, axis=1)
+
+"""
+    def train_contrastive_model(
+        self, x, pairs, pair_labels, epochs=10, batch_size=32, learning_rate=0.001, weight_matrix=None
+    ):
+        ### This function is closer to InfoNCE or NT-Xent loss where we consider pairs of samples
+        ### rather than the full batch as in SupCon loss.
+        model = self.model
+        x1 = x[pairs[:, 0]] 
+        x2 = x[pairs[:, 1]]
+
+        optimizer = Adam(learning_rate=learning_rate)
+        losses = []
+        n_samples = len(pair_labels)
+        n_batches = n_samples // batch_size
+
+        weight_matrix = tf.convert_to_tensor(weight_matrix, dtype=tf.float32) if weight_matrix is not None else None
+
+        for epoch in range(epochs):
+            print(f"\nEpoch {epoch+1}/{epochs}")
+            epoch_losses = []
+
+            indices = self.rng.permutation(n_samples)
+            x1_shuffle = x1[indices]
+            x2_shuffle = x2[indices]
+            labels_shuffle = pair_labels[indices]
+
+            with tqdm(total=n_batches, desc=f"Training") as pbar:
+                for i in range(n_batches):
+                    start_idx = i * batch_size
+                    end_idx = start_idx + batch_size
+
+                    batch_x1 = x1_shuffle[start_idx:end_idx]
+                    batch_x2 = x2_shuffle[start_idx:end_idx]
+                    batch_labels = labels_shuffle[start_idx:end_idx]
+
+                    with tf.GradientTape() as tape:
+                        z1 = model(batch_x1, training=True)  # encoded spectra
+                        z2 = model(batch_x2, training=True)  # encoded spectra
+
+                        embeddings = tf.concat([z1, z2], axis=0)
+
+                        batch_size_actual = tf.shape(z1)[0]
+                        labels_z1 = tf.range(batch_size_actual)
+                        labels_z2 = tf.where(
+                            tf.cast(batch_labels, tf.bool),
+                            labels_z1,
+                            labels_z1 + batch_size_actual,
+                        )
+                        combined_labels = tf.concat([labels_z1, labels_z2], axis=0)
+
+                        loss = self.compute_loss(embeddings, combined_labels, weight_matrix=weight_matrix)
+
+                    gradients = tape.gradient(loss, model.trainable_variables)
+                    optimizer.apply_gradients(zip(gradients, model.trainable_variables))
+
+                    epoch_losses.append(float(loss))
+                    pbar.set_postfix({"loss": f"{float(loss):.4f}"})
+                    pbar.update(1)
+
+            avg_loss = np.mean(epoch_losses)
+            losses.append(avg_loss)
+
+        return losses
+"""

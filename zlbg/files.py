@@ -4,6 +4,7 @@ Store pathing utilities, such as fetching files in the repository.
 
 import numpy as np
 import fitsio
+import astropy.io.fits as fits
 
 from pathlib import Path
 from astropy.table import Table
@@ -24,7 +25,7 @@ class LBGIngestor:
     """
 
     def __init__(
-        self, l_min=3600.0, l_max=10000.0, dl=8, classification="VI_spectype", random_state=1
+        self, l_min=3600.0, l_max=9800.0, dl=8, classification="VI_spectype", random_state=1
     ) -> None:
         """
         Initialize the LBGReader utility class.
@@ -124,6 +125,11 @@ class LBGIngestor:
             "OVI(1038)": 1037.613,
             "OVI(1032)": 1031.912,
             "LYB": 1025.72,
+        }
+        self.template_id_to_index = {
+            'LBG' : [0],
+            'LBGEA' : [1, 2],
+            'LAE' : [3],
         }
 
     def regrid(self, old_grid):
@@ -241,7 +247,8 @@ class LBGIngestor:
         return (flux - mean) / rms
 
     def load_desi_coadd(self, filename, rows=None):
-        """Load and renormalize a DESI coadded spectrographic exposure.
+        """
+        Load and renormalize a DESI coadded spectrographic exposure.
 
         This method will load a coadd file and renormalize as follows. First,
         spectra are rebinned to the QuasarNet wavelength grid. Rebinned spectra
@@ -448,6 +455,8 @@ class LBGIngestor:
         types : list of str
             List of spectral types to check for (e.g., ["LBG", "LAE", "LBGEA"]).
         """
+        if Y.shape[1] != len(self.spectra_types):
+            raise ValueError("Y does not have the correct number of columns")
         assert np.all(np.isin(types, self.spectra_types)), "types not in spectra_types"
         idx = [self.spectra_types.index(t) for t in types]
         return (Y[:, idx] == 1).any(axis=1)
@@ -653,6 +662,189 @@ class LBGIngestor:
             return tids, X, Y, z
 
         return self.read_tiles_desi(prefix_list, suffix_list, truth_list)
+    
+    def augment_dataset(self, X, Y, z, tids, redshift_range=(2, 4.5), n_windows=5, n_augment=2, shuffle=True):
+        #### here we do the data augmentation in redshift. The data augmentation is already done in noise / photometry by subsampling
+        # exposures. Our goal here is to shift the local redshift of sources and complete the spectrum to match the wavelength coverage
+        # of DESI. This augmentation is only done on the LBGs, LAEs, and LBGEAs. We complete the spectrum with templates on the wavelengths
+        # we do not have data for.
+
+        hdu_list = fits.open('/global/cfs/cdirs/desi/users/raichoor/laelbg/templates/lbg/rrtemplate-lbg.fits')
+        templates = hdu_list[0]
+        hdr = hdu_list["BASIS_VECTORS"].header
+        lamb_rf = np.asarray( hdr["CRVAL1"] + hdr["CDELT1"] * np.arange(hdr["NAXIS1"]), dtype=np.float64)
+
+        redshift_range = (2.0, 4.5)
+        
+        # split the dataset into contaminants and non-contaminants as only the LBG spectra will be augmented
+        is_lbg = self.which_type(Y, types=['LBG', 'LAE', 'LBGEA'])
+        tids_no_contam = tids[is_lbg]
+        X_no_contam = X[is_lbg]
+        z_no_contam = z[is_lbg]
+        Y_no_contam = Y[is_lbg]
+        ## store the contaminants for later
+        tids_contam = tids[~is_lbg]
+        X_contam = X[~is_lbg]
+        z_contam = z[~is_lbg]
+        Y_contam = Y[~is_lbg]
+
+        # in order to compute average noise and amplitude in the window where we must prolongate the spectrum
+        # we split up the wavelength range in N=25 windows
+        wavelength_window = (self.l_max - self.l_min) / n_windows
+
+        # create a new training set with augmented spectra
+        X_lbg_aug = np.zeros((len(tids_no_contam) * n_augment, X.shape[1]))
+        z_lbg_aug = np.zeros(len(tids_no_contam) * n_augment, dtype=float)
+
+        z_draw = self.rng.uniform(redshift_range[0], redshift_range[1], size=len(tids_no_contam) * (n_augment))
+
+        # tags and ids are kept on augmented spectra
+        Y_lbg_aug = np.repeat(Y_no_contam, n_augment, axis=0)
+        tids_lbg_aug = np.repeat(tids_no_contam, n_augment, axis=0)
+
+        for i in range(len(tids_no_contam)):
+            for n in range(n_augment): 
+                # keep the original spectrum
+                spec_index = i*n_augment + n
+                if n == 0:
+                    X_lbg_aug[spec_index, :] = X_no_contam[i, :]
+                    z_lbg_aug[spec_index] = z_no_contam[i]
+                else:
+                    spec_type = self.spectra_types[np.argmax(Y_no_contam[i])]
+                    if spec_type in ['LBG', 'LAE', 'LBGEA']:
+                        # augment the spectrum
+                        z_new = z_draw[spec_index]
+                        z_old = z_no_contam[i] 
+                        z_lbg_aug[spec_index] = z_new
+
+
+                        template_possible_ids = self.template_id_to_index[spec_type]
+
+                        spec_template = templates.data[self.rng.choice(template_possible_ids)] 
+                        
+                        wave_orig = self.wave # observed wavelength of the non-augmented spectrum (already redshifted)
+                        # divide by 1+z_old to rest-frame, then redshift back
+                        redshift_factor = (1 + z_new) / (1 + z_old) 
+                        new_wave = wave_orig * redshift_factor
+
+                        flux_orig = X_no_contam[i, :] 
+                        new_flux = np.zeros(len(wave_orig))
+
+                        if redshift_factor <= 1:
+                            # we have to complete the spectrum to the right side because our shifted spectrum is redder
+                            wave_max = np.max(new_wave)
+                            assert wave_max < self.l_max, "No need to augment the spectrum on the right side"
+                            index_max = int((wave_max - self.l_min) / wavelength_window)
+                            assert index_max >= 0, "Index max should not be negative"
+                            assert index_max < n_windows, "Index max should be less than number of windows"
+
+                            wave_to_add = np.arange(wave_max, self.l_max + 0.5, 0.5)
+                            indexes_in_window = np.where(
+                                (wave_orig >= (self.l_min + index_max * wavelength_window)) & 
+                                (wave_orig < (self.l_min + (index_max + 1) * wavelength_window))
+                            )[0]
+                            if len(indexes_in_window) > 0:
+                                mean_flux = np.mean(flux_orig[indexes_in_window][flux_orig[indexes_in_window] > 0])
+                                flux_std = np.std(flux_orig[indexes_in_window])
+                            else:
+                                raise ValueError("No data in the window to compute mean flux and noise")
+                            # get the template amplitude on the same window after shifting it to observed frame
+                            template_wave = lamb_rf * (1 + z_new)
+                            template_interp_func = interp1d(template_wave, spec_template, kind='linear', bounds_error=False, fill_value=0.0)
+                            template_flux_in_window = template_interp_func(
+                                np.linspace(
+                                    self.l_min + index_max * wavelength_window,
+                                    self.l_min + (index_max + 1) * wavelength_window,
+                                    num=100
+                                )
+                            )
+                            mean_template_flux = np.mean(template_flux_in_window[template_flux_in_window > 0])
+                            rescale_factor = mean_flux / mean_template_flux
+                            assert rescale_factor > 0, "Rescale factor should be positive"
+
+                            flux_to_add = rescale_factor * template_interp_func(wave_to_add)
+                            # perturb the added flux with noise at the level of the last window of the original spectrum
+                            noise_to_add = self.rng.normal(0.0, flux_std, size=len(wave_to_add))
+                            flux_to_add += noise_to_add
+                    
+                            new_flux = np.concatenate((flux_orig, flux_to_add))
+                            all_wave = np.concatenate((new_wave, wave_to_add))
+                            sort_idx = np.argsort(all_wave)
+                            all_wave = all_wave[sort_idx]
+                            new_flux = new_flux[sort_idx]
+                            # resample on the original wavelength grid
+                            interp_func = interp1d(all_wave, new_flux, kind='linear', bounds_error=False, fill_value=0.0)
+                            new_flux = interp_func(wave_orig)
+
+                            # store the new spectrum
+                            X_lbg_aug[spec_index, :] = new_flux
+
+                        else:
+                            # we have to complete the spectrum to the left side because our shifted spectrum is bluer
+                            wave_min = np.min(new_wave)
+                            assert wave_min > self.l_min, "No need to augment the spectrum on the left side"
+                            index_max = int((self.l_max - wave_min) / wavelength_window)
+                            assert index_max >= 0, "Index max should not be negative"
+                            assert index_max < n_windows, "Index max should be less than number of windows"
+
+                            wave_to_add = np.arange(self.l_min, wave_min + 0.5, 0.5)
+
+                            indexes_in_window = np.where(
+                                (wave_orig >= (self.l_min + index_max * wavelength_window)) & 
+                                (wave_orig < (self.l_min + (index_max + 1) * wavelength_window))
+                            )[0]
+                            if len(indexes_in_window) > 0:
+                                mean_flux = np.mean(flux_orig[indexes_in_window][flux_orig[indexes_in_window] > 0])
+                                flux_std = np.std(flux_orig[indexes_in_window])
+                            else:
+                                raise ValueError("No data in the window to compute mean flux and noise")
+                            # get the template amplitude on the same window
+                            template_wave = lamb_rf * (1 + z_new)
+                            template_interp_func = interp1d(template_wave, spec_template, kind='linear', bounds_error=False, fill_value=0.0)
+                            template_flux_in_window = template_interp_func(
+                                np.linspace(
+                                    self.l_min + index_max * wavelength_window,
+                                    self.l_min + (index_max + 1) * wavelength_window,
+                                    num=100
+                                )
+                            )
+                            mean_template_flux = np.mean(template_flux_in_window[template_flux_in_window > 0])
+                            rescale_factor = mean_flux / mean_template_flux
+                            assert rescale_factor > 0, "Rescale factor should be positive"
+
+                            flux_to_add = rescale_factor * template_interp_func(wave_to_add)
+                            # perturb the added flux with noise at the level of the last window of the original spectrum
+                            noise_to_add = self.rng.normal(0.0, flux_std, size=len(wave_to_add))
+                            flux_to_add += noise_to_add
+
+                            new_flux = np.concatenate((flux_to_add, flux_orig))
+                            all_wave = np.concatenate((wave_to_add, new_wave))
+
+                            sort_idx = np.argsort(all_wave)
+                            all_wave = all_wave[sort_idx]
+                            new_flux = new_flux[sort_idx]
+                            
+                            # resample on the original wavelength grid
+                            interp_func = interp1d(all_wave, new_flux, kind='linear', bounds_error=False, fill_value=0.0)
+                            new_flux = interp_func(wave_orig)
+
+                            # store the new spectrum
+                            X_lbg_aug[i*n_augment + n, :] = new_flux
+
+        ### now formulate the datasets back to include the contaminants as well
+        X_lbg_final = np.vstack((X_lbg_aug, X_contam))
+        z_lbg_final = np.concatenate((z_lbg_aug, z_contam))
+        Y_lbg_final = np.vstack((Y_lbg_aug, Y_contam))
+        tids_lbg_final = np.concatenate((tids_lbg_aug, tids_contam))
+        # shuffle for good measure
+        if shuffle:
+            shuffler = self.rng.permutation(len(tids_lbg_final))
+            X_lbg_final = X_lbg_final[shuffler, :]
+            z_lbg_final = z_lbg_final[shuffler]
+            Y_lbg_final = Y_lbg_final[shuffler, :]
+            tids_lbg_final = tids_lbg_final[shuffler]
+
+        return X_lbg_final, Y_lbg_final, z_lbg_final, tids_lbg_final
 
     def box_offset(self, z, line="LYA", nboxes=13):
         wave_to_i = interp1d(
