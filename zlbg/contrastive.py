@@ -1,6 +1,7 @@
 import tensorflow as tf
 import numpy as np
 import fitsio
+import zlbg.files as zfile
 
 from collections import defaultdict
 from itertools import combinations
@@ -26,10 +27,11 @@ from tensorflow.keras.losses import MeanSquaredError
 
 
 class ContrastiveLearning:
-    def __init__(self, model, temperature=0.1, loss_type="supcon", seed=42):
+    def __init__(self, model, ingestor :zfile.LBGIngestor, temperature=0.1, loss_type="supcon", seed=42):
 
         assert model is not None, "A model must be provided"
         self.model = model
+        self.ingestor = ingestor # this is mostly for type references and mapping labels
         self.temperature = temperature
         self.loss_type = loss_type
         self.seed = seed
@@ -105,12 +107,10 @@ class ContrastiveLearning:
 
         # [B, B] similarity matrix
         sim_matrix = tf.matmul(embeddings, embeddings, transpose_b=True) / temperature
-
-        # Remove self-similarity
         self_mask = 1.0 - tf.eye(batch_size)
         sim_matrix_no_self = sim_matrix * self_mask
 
-        # Build positive pair mask
+        # positive pair mask
         labels = tf.reshape(labels, [-1, 1])  # [B, 1]
         mask_pos = tf.cast(tf.equal(labels, tf.transpose(labels)), tf.float32)
         mask_pos = mask_pos * self_mask  # [B, B]
@@ -147,7 +147,8 @@ class ContrastiveLearning:
         batch_size=128, 
         learning_rate=0.001, 
         weight_matrix=None, 
-        alpha=1.0
+        alpha=1.0,
+        should_predict_redshift = ["LBG", "LBGEA", "LAE"]
     ):
         """
         Train the contrastive learning model using SupCon + redshift regression.
@@ -166,11 +167,17 @@ class ContrastiveLearning:
 
         n_samples = len(x)
         n_batches = n_samples // batch_size
+        spectra_types = self.ingestor.spectra_types
 
         weight_matrix = tf.convert_to_tensor(weight_matrix, dtype=tf.float32) if weight_matrix is not None else None
 
         for epoch in range(epochs):
             print(f"\nEpoch {epoch+1}/{epochs}")
+
+            if epoch < 5:
+                al = 0.0  # warm-up phase, only contrastive loss
+            else:
+                al = alpha  # use provided alpha
             epoch_losses = []
 
             indices = self.rng.permutation(n_samples)
@@ -184,16 +191,39 @@ class ContrastiveLearning:
                     end_idx = (i + 1) * batch_size
 
                     batch_x = x_shuffle[start_idx:end_idx]
-                    batch_labels = y_shuffle[start_idx:end_idx]
+                    batch_y = y_shuffle[start_idx:end_idx]
                     batch_z = z_shuffle[start_idx:end_idx]
 
                     with tf.GradientTape() as tape:
                         embeddings, redshift_pred = model(batch_x, training=True)
 
-                        loss_contrastive = self.compute_loss(embeddings, batch_labels)
-                        loss_redshift = MeanSquaredError()(batch_z, tf.squeeze(redshift_pred))
+                        loss_contrastive = self.compute_loss(embeddings, batch_y, weight_matrix=weight_matrix)
+                        # mask out certain types when doing redshift inference (e.g if tagged as a contaminant, do not try to predict z)
+                        # compute only on LBG, LBGEA, LAE. batch_y is one hot encoded. Columns correspond to the index from ingestor.label_to_index
+                        if should_predict_redshift is None or len(should_predict_redshift) == 0:
+                            loss_redshift = MeanSquaredError()(batch_z, redshift_pred)
+                        else:
+                            mask = tf.reduce_any(
+                                tf.equal(
+                                    tf.expand_dims(batch_y, axis=-1), 
+                                    [spectra_types.index(s) for s in should_predict_redshift]
+                                    ), 
+                                axis=-1
+                                )
 
-                        loss = loss_contrastive + alpha * loss_redshift
+                            maskf = tf.reshape(tf.cast(mask, tf.float32) , [-1, 1])
+                            batch_z = tf.reshape(tf.cast(batch_z, tf.float32), [-1, 1])
+
+                            m_batch_z = batch_z * maskf
+                            m_pred_z = redshift_pred * maskf
+
+                            non_zero_mask = tf.not_equal(m_batch_z, 0.0)
+                            m_batch_z = tf.boolean_mask(m_batch_z, non_zero_mask)
+                            m_pred_z = tf.boolean_mask(m_pred_z, non_zero_mask)
+
+                            loss_redshift = tf.keras.losses.MeanSquaredError()(m_batch_z, m_pred_z)
+
+                        loss = loss_contrastive + al * loss_redshift
 
                     gradients = tape.gradient(loss, model.trainable_variables)
                     optimizer.apply_gradients(zip(gradients, model.trainable_variables))
@@ -353,7 +383,7 @@ def twin_encoder(input_shape, reg_conv=0.0, reg_fc=0, verbose=False) -> Model:
 
     return model
 
-def twin_encoder_v2(input_shape, reg_conv=1e-4, reg_fc=1e-3, dropout_rate=0.3, verbose=False) -> Model:
+def twin_encoder_v2(input_shape, reg_conv=1e-3, reg_fc=5e-3, dropout_rate=0.2, verbose=False) -> Model:
     X_input = Input(input_shape)
     X = X_input
 
@@ -396,6 +426,68 @@ def twin_encoder_v2(input_shape, reg_conv=1e-4, reg_fc=1e-3, dropout_rate=0.3, v
         model.summary()
 
     return model 
+
+
+def twin_encoder_v3(input_shape, reg_conv=1e-3, reg_fc=5e-3, 
+                             dropout_rate=0.2, verbose=False):
+    """
+    Improved twin encoder with:
+    - Balanced feature capacity between branches
+    - Explicit noise robustness in redshift branch
+    - Better separation of classification and regression features
+    """
+    X_input = Input(input_shape)
+    X = X_input
+
+    # Shared backbone (encoder)
+    nlayers = 4
+    nfilters_max = 100
+    filter_size = 10
+    strides = 2
+    for stage in range(nlayers):
+        X = Conv1D(
+            nfilters_max,
+            filter_size,
+            strides=strides,
+            name=f"conv_{stage+1}",
+            kernel_initializer=glorot_uniform(),
+            kernel_regularizer=regularizers.l2(reg_conv),
+        )(X)
+        X = BatchNormalization(axis=-1)(X)
+        X = Activation("relu")(X)
+
+    X = Flatten()(X)
+    X = Dense(nfilters_max, activation="linear", name="fc_common")(X)
+    X = BatchNormalization()(X)
+    shared_features = Activation("relu", name="fc_activation")(X)
+    
+    # ==================== Classification Branch ====================
+    cls_features = Dense(256, activation='relu', 
+                         kernel_regularizer=regularizers.l2(reg_fc), 
+                         name="cls_fc1")(shared_features)
+    cls_features = BatchNormalization()(cls_features)
+    cls_features = Dropout(dropout_rate)(cls_features)
+    embeddings = Dense(256, activation=None, name="embeddings")(cls_features)
+    
+    # ==================== Redshift Branch ==========================
+    reg_features = Dense(256, activation='relu', 
+                         kernel_regularizer=regularizers.l2(reg_fc),
+                         name="reg_fc1")(shared_features)
+    reg_features = BatchNormalization()(reg_features)
+    reg_features = Dropout(dropout_rate)(reg_features)
+    
+    reg_features = Dense(128, activation='relu',
+                         kernel_regularizer=regularizers.l2(reg_fc),
+                         name="reg_fc2")(reg_features)
+    reg_features = Dropout(dropout_rate)(reg_features)
+    
+    redshift = Dense(1, activation='linear', name="redshift")(reg_features)
+    
+    model = Model(inputs=X_input, outputs=[embeddings, redshift])
+    if verbose:
+        model.summary()
+
+    return model
 
 def create_pairs(
     filename_truth, spectra_list, pixel_list, ratio_neg_pos=2.0, downsample=1, seed=42
@@ -532,7 +624,7 @@ def similarity(model, x1, x2):
 
                     batch_x1 = x1_shuffle[start_idx:end_idx]
                     batch_x2 = x2_shuffle[start_idx:end_idx]
-                    batch_labels = labels_shuffle[start_idx:end_idx]
+                    batch_y = labels_shuffle[start_idx:end_idx]
 
                     with tf.GradientTape() as tape:
                         z1 = model(batch_x1, training=True)  # encoded spectra
@@ -543,7 +635,7 @@ def similarity(model, x1, x2):
                         batch_size_actual = tf.shape(z1)[0]
                         labels_z1 = tf.range(batch_size_actual)
                         labels_z2 = tf.where(
-                            tf.cast(batch_labels, tf.bool),
+                            tf.cast(batch_y, tf.bool),
                             labels_z1,
                             labels_z1 + batch_size_actual,
                         )
