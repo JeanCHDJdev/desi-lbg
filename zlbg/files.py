@@ -9,6 +9,7 @@ import astropy.io.fits as fits
 from pathlib import Path
 from astropy.table import Table
 from scipy.interpolate import interp1d
+from astropy.stats import sigma_clip
 
 
 def get_base_dir() -> Path:
@@ -25,7 +26,12 @@ class LBGIngestor:
     """
 
     def __init__(
-        self, l_min=3600.0, l_max=9800.0, dl=8, classification="VI_spectype", random_state=1
+        self,
+        l_min=3600.0,
+        l_max=10000.0,
+        dl=8,
+        classification="VI_spectype",
+        random_state=1,
     ) -> None:
         """
         Initialize the LBGReader utility class.
@@ -57,7 +63,16 @@ class LBGIngestor:
         self.classification = classification
 
         if self.classification == "VI_spectype":
-            self.spectra_types = ["UNKNOWN", "BAD", "ELG", "QSO", "LBG", "LBGEA", "LAE", "STAR"] #,
+            self.spectra_types = [
+                "UNKNOWN",
+                "BAD",
+                "ELG",
+                "QSO",
+                "LBG",
+                "LBGEA",
+                "LAE",
+                "STAR",
+            ]  # ,
             self.map_to_spectra_class = {
                 "GALAXY": "ELG",
                 "ELG": "ELG",
@@ -72,7 +87,7 @@ class LBGIngestor:
             }
             self.with_z_crit = ["ELG", "GALAXY", "QSO", "LBG", "LAE", "LBGEA"]
         elif self.classification == "VI_CLASS":
-            self.spectra_types = ["UNKNOWN", "BAD", "ELG", "QSO", "LBG"] 
+            self.spectra_types = ["UNKNOWN", "BAD", "ELG", "QSO", "LBG"]
             self.map_to_spectra_class = {
                 "UNKNOWN": "UNKNOWN",
                 "BAD": "BAD",
@@ -127,9 +142,9 @@ class LBGIngestor:
             "LYB": 1025.72,
         }
         self.template_id_to_index = {
-            'LBG' : [0],
-            'LBGEA' : [1, 2],
-            'LAE' : [3],
+            "LBG": [0],
+            "LBGEA": [1, 2],
+            "LAE": [3],
         }
 
     def regrid(self, old_grid):
@@ -460,7 +475,7 @@ class LBGIngestor:
         assert np.all(np.isin(types, self.spectra_types)), "types not in spectra_types"
         idx = [self.spectra_types.index(t) for t in types]
         return (Y[:, idx] == 1).any(axis=1)
-    
+
     def labelize(self, objclass, z, z_conf):
         """
         Labelize dataset as a one-hot encoding matrix based on the configured classification type.
@@ -469,10 +484,12 @@ class LBGIngestor:
             raise ValueError("classification is not defined")
 
         objclass_upper = np.char.upper(objclass)
-        mapped_classes = np.array([
-            self.map_to_spectra_class.get(cls, "UNKNOWN").upper()
-            for cls in objclass_upper
-        ])
+        mapped_classes = np.array(
+            [
+                self.map_to_spectra_class.get(cls, "UNKNOWN").upper()
+                for cls in objclass_upper
+            ]
+        )
         mask_z_conf = z_conf >= 2.5
 
         labels = self.spectra_types
@@ -496,12 +513,20 @@ class LBGIngestor:
                 label = "UNKNOWN"
             Y[i, label_to_index[label]] = 1
 
-        assert np.all(Y.sum(axis=1) == 1), "Each sample must belong to exactly one class"
+        assert np.all(
+            Y.sum(axis=1) == 1
+        ), "Each sample must belong to exactly one class"
         return Y
 
     def train_test_split(self, no_train_tids_lbgs, tids, Y, test_size=0.2):
         """
-        Split the dataset into training and testing sets based on provided TARGETIDs.
+        Split dataset into train/test sets.
+
+        Rules:
+        - LBGs listed in `no_train_tids_lbgs` are held out for testing.
+        - Bad/Unknown labeled objects always go to the test set.
+        - Contaminants are split randomly with probability `test_size`.
+        - Remaining LBGs and non-test contaminants go to train.
         """
         label_names = self.spectra_types
         idx_lbgs = [label_names.index(n) for n in ["LBG", "LAE", "LBGEA"]]
@@ -511,7 +536,9 @@ class LBGIngestor:
         is_lbg = (Y[:, idx_lbgs] == 1).any(axis=1)
         is_bad_or_unknown = (Y[:, idx_bad_unknown] == 1).any(axis=1)
         is_contaminant = (Y[:, idx_contaminants] == 1).any(axis=1)
-        assert np.all(is_lbg | is_bad_or_unknown | is_contaminant), "Some objects are neither LBG, bad/unknown, or contaminants!"
+        assert np.all(
+            is_lbg | is_bad_or_unknown | is_contaminant
+        ), "Some objects are neither LBG, bad/unknown, or contaminants!"
 
         is_lbg_train = is_lbg & ~np.isin(tids, no_train_tids_lbgs)
 
@@ -519,11 +546,15 @@ class LBGIngestor:
         is_contaminant_test = is_contaminant & (random_split < test_size)
         is_contaminant_train = is_contaminant & ~is_contaminant_test
 
-        is_test = is_bad_or_unknown | is_contaminant_test | np.isin(tids, no_train_tids_lbgs)
+        is_test = (
+            is_bad_or_unknown | is_contaminant_test | np.isin(tids, no_train_tids_lbgs)
+        )
         is_train = is_lbg_train | is_contaminant_train
 
         assert np.all(~(is_train & is_test)), "Training and test sets overlap!"
-        assert np.all(is_train | is_test), "Some objects are neither in training nor test sets!"
+        assert np.all(
+            is_train | is_test
+        ), "Some objects are neither in training nor test sets!"
 
         return is_train, is_test
 
@@ -538,7 +569,7 @@ class LBGIngestor:
             return "LBGEA"
         if pixel == 3:
             return "LBGEA"
-        
+
     def show_categories(self, Y):
 
         if self.spectra_types is None:
@@ -632,21 +663,23 @@ class LBGIngestor:
                 )
                 suffix_list.append("-80607-1x_depth-" + str(subset) + ".fits")
                 truth_list.append(self.data_root / "VI_QSO_for_CNN_LBG.fits")
-        
-        elif 'Sim LBG' in sample:
-            if 'all' in sample:
-                sample = 'even odd'
+
+        elif "Sim LBG" in sample:
+            if "all" in sample:
+                sample = "even odd"
             pixel_list = [0, 1, 2, 3]
-            prefix_list.append('/global/cfs/cdirs/desi/users/raichoor/laelbg/simulated_LBGs/coadd-')
+            prefix_list.append(
+                "/global/cfs/cdirs/desi/users/raichoor/laelbg/simulated_LBGs/coadd-"
+            )
             prefix = str(vi_dir / "simu_coadd_new/coadd-lbg-")
             suffix = "-120min-22.5mag24.5-dmag0.5-2.0z4.5.fits"
             tids_even, tids_odd = None, None
-            if 'even' in sample:
+            if "even" in sample:
                 truth = str(vi_dir / "simu_coadd_new/lbg_0_even_100_300.fits")
                 tids_even, X_even, Y_even, z_even = self.read_pixels_desi(
                     prefix, suffix, pixel_list, truth
                 )
-            if 'odd' in sample:
+            if "odd" in sample:
                 pixel_list = [0, 1, 2, 3]
                 truth = str(vi_dir / "simu_coadd_new/lbg_0_odd_100_300.fits")
                 tids_odd, X_odd, Y_odd, z_odd = self.read_pixels_desi(
@@ -665,18 +698,113 @@ class LBGIngestor:
 
         return self.read_tiles_desi(prefix_list, suffix_list, truth_list)
     
+    @staticmethod
+    def zscore_spectra(flux, sigma_clip_level=None):
+        """
+        Z-score normalize an array of spectra with optional sigma clipping.
+        
+        Parameters
+        ----------
+        flux : np.ndarray
+            Array of flux values. Can be 1D (single spectrum) or 2D (multiple spectra).
+            If 2D, shape should be (n_spectra, n_wavelength).
+        sigma_clip_level : float, optional
+            If provided, sigma-clip outliers at this level before computing statistics.
+            Typical values: 2-3. If None, no clipping is applied.
+        
+        Returns
+        -------
+        normalized : np.ndarray
+            Z-score normalized spectrum/spectra with same shape as input.
+            Each spectrum will have mean ≈ 0 and std ≈ 1.
+        """
+        flux = np.asarray(flux)
+        is_1d = (flux.ndim == 1)
+        
+        if is_1d:
+            flux = flux.reshape(1, -1)
+        
+        if sigma_clip_level is not None:
+            clipped = sigma_clip(flux, sigma=sigma_clip_level, axis=1, maxiters=5)
+            median = np.ma.median(clipped, axis=1, keepdims=True)
+            std = np.ma.std(clipped, axis=1, keepdims=True)
+            normalized = (flux - median.data) / std.data
+        else:
+            mean = np.mean(flux, axis=1, keepdims=True)
+            std = np.std(flux, axis=1, keepdims=True)
+            
+            assert np.all(std > 0), "Standard deviation is zero for at least one spectrum."
+            normalized = (flux - mean) / std
+        
+        if is_1d:
+            return normalized.squeeze()
+        
+        return normalized
+        
+
     def augment_dataset(
-            self, 
-            X, 
-            Y, 
-            z, 
-            tids, 
-            redshift_range=(2, 4.5), 
-            n_windows=5, 
-            n_augment=2, 
-            shuffle=True, 
-            template_file='/global/cfs/cdirs/desi/users/cmv/lbglae/RRTemplates/lbgV33sp-templates/rrtemplate-lbgV33sp.fits'
-            ):
+        self,
+        X,
+        Y,
+        z,
+        tids,
+        templates,
+        wl_template,
+        redshift_range=(2, 4.5),
+        n_windows=5,
+        n_augment=2,
+        shuffle=True,
+        do_zscore=False,
+        sigma_clip_level=None,
+    ):
+        """
+        Augment the dataset by shifting the redshift of LBG spectra and completing
+        missing wavelength coverage using templates.
+
+        Parameters
+        ----------
+        X : np.ndarray
+            Original spectra array of shape (nsamples, nwavelengths).
+        Y : np.ndarray
+            One-hot encoded labels array of shape (nsamples, nspectra_types).
+        z : np.ndarray
+            Redshift array of shape (nsamples,).
+        tids : np.ndarray
+            TARGETID array of shape (nsamples,).
+        templates : np.ndarray
+            Template spectra array of shape (ntemplates, ntemplate_wavelengths).
+        wl_template : np.ndarray
+            Wavelength array corresponding to the templates of shape (ntemplate_wavelengths,).
+        redshift_range : tuple, optional
+            Range of redshifts to sample from for augmentation (min_z, max_z).
+        n_windows : int, optional
+            Number of wavelength windows to use for noise/amplitude estimation.
+        n_augment : int, optional
+            Number of augmented samples to create per original LBG spectrum.
+        shuffle : bool, optional
+            Whether to shuffle the final augmented dataset.
+        do_zscore : bool, optional
+            Whether to z-score normalize spectra before augmentation.
+        sigma_clip_level : float, optional
+            Sigma clipping level for z-score normalization if do_zscore is True.
+
+        Returns
+        -------
+        X_aug : np.ndarray
+            Augmented spectra array.
+        Y_aug : np.ndarray
+            Augmented one-hot encoded labels array.
+        z_aug : np.ndarray
+            Augmented redshift array.
+        tids_aug : np.ndarray
+            Augmented TARGETID array.
+        is_augmented : np.ndarray
+            Boolean array indicating which samples are augmented (True) vs original (False).
+        """
+
+        if n_augment == 1:
+            return X, Y, z, tids, np.zeros(len(tids), dtype=bool)
+        
         #### here we do the data augmentation in redshift. The data augmentation is already done in noise / photometry by subsampling
         # exposures. Our goal here is to shift the local redshift of sources and complete the spectrum to match the wavelength coverage
         # of DESI. This augmentation is only done on the LBGs, LAEs, and LBGEAs. We complete the spectrum with templates on the wavelengths
@@ -684,20 +812,21 @@ class LBGIngestor:
 
         # simple argument checks
         assert len(redshift_range) == 2, "redshift_range must be a tuple of length 2"
-        assert redshift_range[0] < redshift_range[1], "redshift_range[0] must be less than redshift_range[1]"
+        assert (
+            redshift_range[0] < redshift_range[1]
+        ), "redshift_range[0] must be less than redshift_range[1]"
         assert n_windows > 0, "n_windows must be greater than 0"
         assert n_augment >= 1, "n_augment must be at least 1"
 
-        if n_augment == 1:
-            return X, Y, z, tids
+        assert len(wl_template) == templates.shape[1], "wl_template must match templates data shape"
 
-        hdu_list = fits.open('/global/cfs/cdirs/desi/users/raichoor/laelbg/templates/lbg/rrtemplate-lbg.fits')
-        templates = hdu_list[0]
-        hdr = hdu_list["BASIS_VECTORS"].header
-        lamb_rf = np.asarray( hdr["CRVAL1"] + hdr["CDELT1"] * np.arange(hdr["NAXIS1"]), dtype=np.float64)
+        ## z_score both X and templates to be consistent
+        # if do_zscore:
+        #    X = self.zscore_spectra(X, sigma_clip_level=sigma_clip_level)
+        #   templates = self.zscore_spectra(templates, sigma_clip_level=sigma_clip_level)
 
         # split the dataset into contaminants and non-contaminants as only the LBG spectra will be augmented
-        is_lbg = self.which_type(Y, types=['LBG', 'LAE', 'LBGEA'])
+        is_lbg = self.which_type(Y, types=["LBG", "LAE", "LBGEA"])
         tids_no_contam = tids[is_lbg]
 
         X_no_contam = X[is_lbg]
@@ -717,30 +846,40 @@ class LBGIngestor:
         X_lbg_aug = np.zeros((len(tids_no_contam) * n_augment, X.shape[1]))
         z_lbg_aug = np.zeros(len(tids_no_contam) * n_augment, dtype=float)
 
-        z_draw = self.rng.uniform(redshift_range[0], redshift_range[1], size=len(tids_no_contam) * (n_augment))
+        z_draw = self.rng.uniform(
+            redshift_range[0], redshift_range[1], size=len(tids_no_contam) * (n_augment)
+        )
 
         # tags and ids are kept on augmented spectra
         Y_lbg_aug = np.repeat(Y_no_contam, n_augment, axis=0)
         tids_lbg_aug = np.repeat(tids_no_contam, n_augment, axis=0)
-        
+
+        is_augmented = np.zeros(len(tids_no_contam) * n_augment, dtype=bool)
+
         for i in range(len(tids_no_contam)):
             for n in range(n_augment):
                 spec_index = i * n_augment + n
 
                 if n == 0:
+                    is_augmented[spec_index] = False # default value is false here anyway
                     X_lbg_aug[spec_index, :] = X_no_contam[i, :]
                     z_lbg_aug[spec_index] = z_no_contam[i]
                 else:
+                    is_augmented[spec_index] = True
                     spec_type = self.spectra_types[np.argmax(Y_no_contam[i])]
-                    assert spec_type in ['LBG', 'LAE', 'LBGEA'], "spec_type must be LBG, LAE, or LBGEA"
+                    assert spec_type in [
+                        "LBG",
+                        "LAE",
+                        "LBGEA",
+                    ], "spec_type must be LBG, LAE, or LBGEA"
                     z_old = z_no_contam[i]
                     z_new = z_draw[spec_index]
                     z_lbg_aug[spec_index] = z_new
 
-                    spec_template = templates.data[
+                    spec_template = templates[
                         # when we have multiple templates for a given type, we randomly choose one
                         self.rng.choice(self.template_id_to_index[spec_type])
-                        ]
+                    ]
 
                     new_flux = self._augment_redshift(
                         flux_orig=X_no_contam[i, :],
@@ -749,7 +888,9 @@ class LBGIngestor:
                         z_old=z_old,
                         z_new=z_new,
                         wavelength_window=wavelength_window,
-                        lamb_rf=lamb_rf,
+                        lamb_rf=wl_template,
+                        do_zscore=do_zscore,
+                        sigma_clip_level=sigma_clip_level,
                     )
 
                     X_lbg_aug[spec_index, :] = new_flux
@@ -760,16 +901,23 @@ class LBGIngestor:
         Y_lbg_final = np.vstack((Y_lbg_aug, Y_contam))
         tids_lbg_final = np.concatenate((tids_lbg_aug, tids_contam))
 
+        ## recreate is_augmented to include the contaminants (non-augmented)
+        is_augmented_final = np.concatenate(
+            (is_augmented, np.zeros(len(tids_contam), dtype=bool))
+        )
+
         # shuffle for good measure if requested
         if shuffle:
             shuffler = self.rng.permutation(len(tids_lbg_final))
+
+            is_augmented_final = is_augmented_final[shuffler]
             X_lbg_final = X_lbg_final[shuffler, :]
             z_lbg_final = z_lbg_final[shuffler]
             Y_lbg_final = Y_lbg_final[shuffler, :]
             tids_lbg_final = tids_lbg_final[shuffler]
 
-        return X_lbg_final, Y_lbg_final, z_lbg_final, tids_lbg_final
-    
+        return X_lbg_final, Y_lbg_final, z_lbg_final, tids_lbg_final, is_augmented_final
+
     def _rescale_and_noise(self, flux_orig, wave_orig, index_max, wavelength_window):
         window_start = self.l_min + index_max * wavelength_window
         window_end = self.l_min + (index_max + 1) * wavelength_window
@@ -790,79 +938,113 @@ class LBGIngestor:
     def _resample_flux(self, all_wave, all_flux, target_wave):
         sort_idx = np.argsort(all_wave)
         interp_func = interp1d(
-            all_wave[sort_idx], 
+            all_wave[sort_idx],
             all_flux[sort_idx],
-            kind='linear', 
-            bounds_error=False, 
-            fill_value=0.0
-            )
+            kind="linear",
+            bounds_error=False,
+            fill_value=0.0,
+        )
         return interp_func(target_wave)
 
     def _augment_redshift(
-            self, 
-            flux_orig, 
-            wave_orig, 
-            spec_template, 
-            z_old, 
-            z_new, 
-            wavelength_window, 
-            lamb_rf,
-            dl=0.1
-            ):
+        self,
+        flux_orig,
+        wave_orig,
+        spec_template,
+        z_old,
+        z_new,
+        wavelength_window,
+        lamb_rf,
+        dl=0.1,
+        do_zscore=False,
+        sigma_clip_level=None,
+        blend_window=50.0,
+    ):
         """
         Augment the spectrum by shifting it to a new redshift and completing it with a template.
+        Optionally blend linearly between the observed and template regions to avoid seams.
         """
-        # from observed frame, we shift back to rest frame (wave_orig / (1+z_old)) and then to the new observed frame with 1+z_new
         redshift_factor = (1 + z_new) / (1 + z_old)
-        # the new wavelengths of the original spectrum after redshift change. some will lie outside the boundaries of the DESI spectra
-        # if redshift factor is <= 1 we need to complete the red side (new spectrum is lower redshift), 
-        # if > 1 we need to complete the blue side (new spectrum is higher redshift)
         new_wave = wave_orig * redshift_factor
 
         if redshift_factor <= 1:
             wave_edge = np.max(new_wave)
-            # Sample near the edge where connection happens
             edge_window_start = wave_edge - wavelength_window
             edge_window_end = wave_edge
             wave_to_add = np.arange(wave_edge, self.l_max + dl, dl)
         else:
             wave_edge = np.min(new_wave)
-            # Sample near the edge where connection happens
             edge_window_start = wave_edge
             edge_window_end = wave_edge + wavelength_window
             wave_to_add = np.arange(self.l_min, wave_edge + dl, dl)
 
-        # Find flux values near the edge in the original spectrum
-        indexes = np.where((wave_orig >= edge_window_start) & (wave_orig < edge_window_end))[0]
+        indexes = np.where(
+            (wave_orig >= edge_window_start) & (wave_orig < edge_window_end)
+        )[0]
         if len(indexes) == 0:
             raise ValueError("No data in the edge window to compute mean flux")
-        
-        edge_flux = flux_orig[indexes]
-        edge_flux_pos = edge_flux[edge_flux > 0]
-        if len(edge_flux_pos) == 0:
-            raise ValueError("No positive flux in edge window")
-        
-        edge_median = np.median(edge_flux_pos)
-        flux_std = np.std(edge_flux)
-        template_wave = lamb_rf * (1 + z_new)
 
-        # the idea is that the interpolated template now lies on lamb_rf but in the observed frame at redshift z_new
-        # the template_interp function is now defined on the new observed frame in order to complete the spectrum.
-        template_interp = interp1d(template_wave, spec_template, kind='linear', bounds_error=False, fill_value=0.0)
+        template_wave = lamb_rf * (1 + z_new)
+        template_interp = interp1d(
+            template_wave,
+            spec_template,
+            kind="linear",
+            bounds_error=False,
+            fill_value=0.0,
+        )
 
         template_edge = template_interp(wave_orig[indexes])
-        template_edge_pos = template_edge[template_edge > 0]
-        if len(template_edge_pos) == 0:
-            raise ValueError("No positive template flux in edge window")
+
+        edge_flux = flux_orig[indexes]
+        edge_flux_pos = edge_flux[edge_flux > 0]
+        if len(edge_flux_pos) == 0 and not do_zscore:
+            raise ValueError("No positive flux in edge window")
+
+        edge_median = np.median(edge_flux_pos)
+        flux_std = np.std(edge_flux)
+
         
+        template_edge_pos = template_edge[template_edge > 0]
+        if len(template_edge_pos) == 0 and not do_zscore: 
+            raise ValueError("No positive template flux in edge window")
+
         template_median = np.median(template_edge_pos)
-        rescale_flux = edge_median / template_median
+        rescale_flux = edge_median / template_median if not do_zscore else 1.0
         assert rescale_flux > 0, "Rescale factor must be positive"
 
-        # to resample noise on the template
         flux_to_add = rescale_flux * template_interp(wave_to_add)
-        noise = self.rng.normal(0.0, flux_std, size=len(wave_to_add))
+        noise = self.rng.normal(0.0, flux_std if not do_zscore else 1, size=len(wave_to_add))
         flux_to_add += noise
+
+        # --- z-score
+        if do_zscore:
+            flux_to_add = self.zscore_spectra(flux_to_add, sigma_clip_level=sigma_clip_level)
+            flux_orig = self.zscore_spectra(flux_orig, sigma_clip_level=sigma_clip_level)
+
+        # --- linear blending
+        if blend_window > 0:
+            if redshift_factor <= 1:
+                blend_start = wave_edge - blend_window
+                blend_end = wave_edge
+            else:
+                blend_start = wave_edge
+                blend_end = wave_edge + blend_window
+
+            obs_mask = (new_wave >= blend_start) & (new_wave <= blend_end)
+            tpl_mask = (wave_to_add >= blend_start) & (wave_to_add <= blend_end)
+
+            if np.any(obs_mask) and np.any(tpl_mask):
+                obs_w = new_wave[obs_mask]
+                tpl_w = wave_to_add[tpl_mask]
+
+                w_obs = 0.5 * (1 + np.cos(np.pi * (obs_w - blend_start) / (blend_end - blend_start)))
+                w_tpl = 1 - w_obs
+
+                blended_flux_obs = w_obs * flux_orig[obs_mask] + w_tpl * np.interp(obs_w, tpl_w, flux_to_add[tpl_mask])
+                flux_orig[obs_mask] = blended_flux_obs
+
+                blended_flux_tpl = np.interp(tpl_w, obs_w, blended_flux_obs)
+                flux_to_add[tpl_mask] = blended_flux_tpl
 
         if redshift_factor <= 1:
             combined_wave = np.concatenate((new_wave, wave_to_add))
@@ -872,7 +1054,6 @@ class LBGIngestor:
             combined_flux = np.concatenate((flux_to_add, flux_orig))
 
         return self._resample_flux(combined_wave, combined_flux, wave_orig)
-
 
     def box_offset(self, z, line="LYA", nboxes=13):
         wave_to_i = interp1d(

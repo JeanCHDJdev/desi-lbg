@@ -27,11 +27,20 @@ from tensorflow.keras.losses import MeanSquaredError
 
 
 class ContrastiveLearning:
-    def __init__(self, model, ingestor :zfile.LBGIngestor, temperature=0.1, loss_type="supcon", seed=42):
+    def __init__(
+        self,
+        model,
+        ingestor: zfile.LBGIngestor,
+        temperature=0.1,
+        loss_type="supcon",
+        seed=42,
+    ):
 
         assert model is not None, "A model must be provided"
         self.model = model
-        self.ingestor = ingestor # this is mostly for type references and mapping labels
+        self.ingestor = (
+            ingestor  # this is mostly for type references and mapping labels
+        )
         self.temperature = temperature
         self.loss_type = loss_type
         self.seed = seed
@@ -70,7 +79,9 @@ class ContrastiveLearning:
 
         labels = tf.reshape(labels, [-1, 1])
         extra_diag = 1 - tf.eye(batch_size)
-        mask_pos = tf.cast(tf.equal(labels, tf.transpose(labels)), tf.float32) * extra_diag
+        mask_pos = (
+            tf.cast(tf.equal(labels, tf.transpose(labels)), tf.float32) * extra_diag
+        )
 
         exp_matrix = tf.exp(similarity_matrix)
         exp_sim = exp_matrix * extra_diag
@@ -95,7 +106,7 @@ class ContrastiveLearning:
         Args:
             embeddings: [batch_size, embedding_dim]
             labels: [batch_size] int32
-            weight_matrix: [num_classes, num_classes] optional float32 matrix. 
+            weight_matrix: [num_classes, num_classes] optional float32 matrix.
                         weight_matrix[i, j] = weight for anchor of class i and positive of class j.
                         is a float32 tensor.
         Returns:
@@ -123,8 +134,10 @@ class ContrastiveLearning:
             anchor_labels = tf.squeeze(labels, axis=1)  # [B]
             positive_labels = tf.squeeze(tf.transpose(labels), axis=0)  # [B]
 
-            anchor_weights = tf.gather(weight_matrix, anchor_labels)         # [B, C]
-            pairwise_weights = tf.gather(anchor_weights, positive_labels, axis=1)  # [B, B]
+            anchor_weights = tf.gather(weight_matrix, anchor_labels)  # [B, C]
+            pairwise_weights = tf.gather(
+                anchor_weights, positive_labels, axis=1
+            )  # [B, B]
         else:
             pairwise_weights = tf.ones_like(log_prob)
 
@@ -137,18 +150,18 @@ class ContrastiveLearning:
         loss = tf.reduce_sum(loss_per_sample * n_pos_mask) / tf.reduce_sum(n_pos_mask)
 
         return loss
-    
+
     def train(
-        self, 
-        x, 
-        y, 
+        self,
+        x,
+        y,
         z,
-        epochs=10, 
-        batch_size=128, 
-        learning_rate=0.001, 
-        weight_matrix=None, 
+        epochs=10,
+        batch_size=128,
+        learning_rate=0.001,
+        weight_matrix=None,
         alpha=1.0,
-        should_predict_redshift = ["LBG", "LBGEA", "LAE"]
+        should_predict_redshift=["LBG", "LBGEA", "LAE"],
     ):
         """
         Train the contrastive learning model using SupCon + redshift regression.
@@ -169,7 +182,11 @@ class ContrastiveLearning:
         n_batches = n_samples // batch_size
         spectra_types = self.ingestor.spectra_types
 
-        weight_matrix = tf.convert_to_tensor(weight_matrix, dtype=tf.float32) if weight_matrix is not None else None
+        weight_matrix = (
+            tf.convert_to_tensor(weight_matrix, dtype=tf.float32)
+            if weight_matrix is not None
+            else None
+        )
 
         for epoch in range(epochs):
             print(f"\nEpoch {epoch+1}/{epochs}")
@@ -197,21 +214,29 @@ class ContrastiveLearning:
                     with tf.GradientTape() as tape:
                         embeddings, redshift_pred = model(batch_x, training=True)
 
-                        loss_contrastive = self.compute_loss(embeddings, batch_y, weight_matrix=weight_matrix)
+                        loss_contrastive = self.compute_loss(
+                            embeddings, batch_y, weight_matrix=weight_matrix
+                        )
                         # mask out certain types when doing redshift inference (e.g if tagged as a contaminant, do not try to predict z)
                         # compute only on LBG, LBGEA, LAE. batch_y is one hot encoded. Columns correspond to the index from ingestor.label_to_index
-                        if should_predict_redshift is None or len(should_predict_redshift) == 0:
+                        if (
+                            should_predict_redshift is None
+                            or len(should_predict_redshift) == 0
+                        ):
                             loss_redshift = MeanSquaredError()(batch_z, redshift_pred)
                         else:
                             mask = tf.reduce_any(
                                 tf.equal(
-                                    tf.expand_dims(batch_y, axis=-1), 
-                                    [spectra_types.index(s) for s in should_predict_redshift]
-                                    ), 
-                                axis=-1
-                                )
+                                    tf.expand_dims(batch_y, axis=-1),
+                                    [
+                                        spectra_types.index(s)
+                                        for s in should_predict_redshift
+                                    ],
+                                ),
+                                axis=-1,
+                            )
 
-                            maskf = tf.reshape(tf.cast(mask, tf.float32) , [-1, 1])
+                            maskf = tf.reshape(tf.cast(mask, tf.float32), [-1, 1])
                             batch_z = tf.reshape(tf.cast(batch_z, tf.float32), [-1, 1])
 
                             m_batch_z = batch_z * maskf
@@ -221,7 +246,9 @@ class ContrastiveLearning:
                             m_batch_z = tf.boolean_mask(m_batch_z, non_zero_mask)
                             m_pred_z = tf.boolean_mask(m_pred_z, non_zero_mask)
 
-                            loss_redshift = tf.keras.losses.MeanSquaredError()(m_batch_z, m_pred_z)
+                            loss_redshift = tf.keras.losses.MeanSquaredError()(
+                                m_batch_z, m_pred_z
+                            )
 
                         loss = loss_contrastive + al * loss_redshift
 
@@ -229,11 +256,13 @@ class ContrastiveLearning:
                     optimizer.apply_gradients(zip(gradients, model.trainable_variables))
 
                     epoch_losses.append(float(loss))
-                    pbar.set_postfix({
-                        "loss": f"{float(loss):.4f}",
-                        "supcon": f"{float(loss_contrastive):.4f}",
-                        "z_mse": f"{float(loss_redshift):.4f}",
-                    })
+                    pbar.set_postfix(
+                        {
+                            "loss": f"{float(loss):.4f}",
+                            "supcon": f"{float(loss_contrastive):.4f}",
+                            "z_mse": f"{float(loss_redshift):.4f}",
+                        }
+                    )
                     pbar.update(1)
 
             avg_loss = np.mean(epoch_losses)
@@ -271,7 +300,15 @@ class ContrastiveLearning:
         """
         return spectra
 
-    def prepare_data(self, spectras, tids, labels, ratio_neg_pos=None, downsample=1, ignore_labels=[0, 1]):
+    def prepare_data(
+        self,
+        spectras,
+        tids,
+        labels,
+        ratio_neg_pos=None,
+        downsample=1,
+        ignore_labels=[0, 1],
+    ):
         """
         Prepares data for contrastive learning (SupCon).
 
@@ -290,12 +327,14 @@ class ContrastiveLearning:
             pairs: [N_pairs, 2] array of (i, j) index pairs
             pair_labels: [N_pairs] array of 0/1 labels (1 = positive pair)
         """
-        aug_spectra_all, aug_tids_all = self.create_augmented_data(spectras, tids, n_augment=1)
+        aug_spectra_all, aug_tids_all = self.create_augmented_data(
+            spectras, tids, n_augment=1
+        )
         aug_tids_all = np.array(aug_tids_all)
 
         tid_to_label = {tid: label for tid, label in zip(tids, labels)}
         aug_labels_all = np.array([tid_to_label[tid] for tid in aug_tids_all])
-        
+
         mask_ignore = np.all(aug_labels_all[:, ignore_labels] == 0, axis=1)
         aug_spectra = aug_spectra_all[mask_ignore]
         aug_tids = aug_tids_all[mask_ignore]
@@ -306,9 +345,7 @@ class ContrastiveLearning:
         eq_tids = aug_tids[i_indices] == aug_tids[j_indices]
         eq_labels = np.all(aug_labels[i_indices] == aug_labels[j_indices], axis=1)
 
-        pair_labels = (
-            eq_tids & eq_labels
-        ).astype(int)
+        pair_labels = (eq_tids & eq_labels).astype(int)
         pairs = np.stack([i_indices, j_indices], axis=1)
 
         if ratio_neg_pos is not None and np.isfinite(ratio_neg_pos):
@@ -383,11 +420,13 @@ def twin_encoder(input_shape, reg_conv=0.0, reg_fc=0, verbose=False) -> Model:
 
     return model
 
-def twin_encoder_v2(input_shape, reg_conv=1e-3, reg_fc=5e-3, dropout_rate=0.2, verbose=False) -> Model:
+
+def twin_encoder_v2(
+    input_shape, reg_conv=1e-3, reg_fc=5e-3, dropout_rate=0.2, verbose=False
+) -> Model:
     X_input = Input(input_shape)
     X = X_input
 
-    # Shared backbone (e.g, the encoder)
     nlayers = 4
     nfilters_max = 100
     filter_size = 10
@@ -404,32 +443,36 @@ def twin_encoder_v2(input_shape, reg_conv=1e-3, reg_fc=5e-3, dropout_rate=0.2, v
         X = BatchNormalization(axis=-1)(X)
         X = Activation("relu")(X)
 
-
     X = Flatten()(X)
     X = Dense(nfilters_max, activation="linear", name="fc_common")(X)
     X = BatchNormalization()(X)
     X = Activation("relu", name="fc_activation")(X)
-    
+
     # Task-specific branches
     # Classification branch
-    cls_features = Dense(256, activation='relu', kernel_regularizer=regularizers.l2(reg_fc))(X)
+    cls_features = Dense(
+        256, activation="relu", kernel_regularizer=regularizers.l2(reg_fc)
+    )(X)
     cls_features = Dropout(dropout_rate)(cls_features)
     embeddings = Dense(256, activation=None, name="embeddings")(cls_features)
-    
-    # Redshift branch  
-    reg_features = Dense(128, activation='relu', kernel_regularizer=regularizers.l2(reg_fc))(X)
+
+    # Redshift branch
+    reg_features = Dense(
+        128, activation="relu", kernel_regularizer=regularizers.l2(reg_fc)
+    )(X)
     reg_features = Dropout(dropout_rate)(reg_features)
-    redshift = Dense(1, activation='linear', name="redshift")(reg_features)
+    redshift = Dense(1, activation="linear", name="redshift")(reg_features)
 
     model = Model(inputs=X_input, outputs=[embeddings, redshift])
     if verbose:
         model.summary()
 
-    return model 
+    return model
 
 
-def twin_encoder_v3(input_shape, reg_conv=1e-3, reg_fc=5e-3, 
-                             dropout_rate=0.2, verbose=False):
+def twin_encoder_v3(
+    input_shape, reg_conv=1e-3, reg_fc=5e-3, dropout_rate=0.2, verbose=False
+):
     """
     Improved twin encoder with:
     - Balanced feature capacity between branches
@@ -459,35 +502,35 @@ def twin_encoder_v3(input_shape, reg_conv=1e-3, reg_fc=5e-3,
     X = Flatten()(X)
     X = Dense(nfilters_max, activation="linear", name="fc_common")(X)
     X = BatchNormalization()(X)
+    
     shared_features = Activation("relu", name="fc_activation")(X)
-    
-    # ==================== Classification Branch ====================
-    cls_features = Dense(256, activation='relu', 
-                         kernel_regularizer=regularizers.l2(reg_fc), 
-                         name="cls_fc1")(shared_features)
-    cls_features = BatchNormalization()(cls_features)
-    cls_features = Dropout(dropout_rate)(cls_features)
-    embeddings = Dense(256, activation=None, name="embeddings")(cls_features)
-    
+
     # ==================== Redshift Branch ==========================
-    reg_features = Dense(256, activation='relu', 
-                         kernel_regularizer=regularizers.l2(reg_fc),
-                         name="reg_fc1")(shared_features)
+    reg_features = Dense(
+        256,
+        activation="relu",
+        kernel_regularizer=regularizers.l2(reg_fc),
+        name="reg_fc1",
+    )(shared_features)
     reg_features = BatchNormalization()(reg_features)
     reg_features = Dropout(dropout_rate)(reg_features)
-    
-    reg_features = Dense(128, activation='relu',
-                         kernel_regularizer=regularizers.l2(reg_fc),
-                         name="reg_fc2")(reg_features)
+
+    reg_features = Dense(
+        128,
+        activation="relu",
+        kernel_regularizer=regularizers.l2(reg_fc),
+        name="reg_fc2",
+    )(reg_features)
     reg_features = Dropout(dropout_rate)(reg_features)
-    
-    redshift = Dense(1, activation='linear', name="redshift")(reg_features)
-    
+
+    redshift = Dense(1, activation="linear", name="redshift")(reg_features)
+
     model = Model(inputs=X_input, outputs=[embeddings, redshift])
     if verbose:
         model.summary()
 
     return model
+
 
 def create_pairs(
     filename_truth, spectra_list, pixel_list, ratio_neg_pos=2.0, downsample=1, seed=42
@@ -584,12 +627,14 @@ def create_pairs(
 
     return X_all, Y_all
 
+
 def similarity(model, x1, x2):
-        z1 = model(x1)
-        z2 = model(x2)
-        z1_norm = tf.nn.l2_normalize(z1, axis=1)
-        z2_norm = tf.nn.l2_normalize(z2, axis=1)
-        return tf.reduce_sum(z1_norm * z2_norm, axis=1)
+    z1 = model(x1)
+    z2 = model(x2)
+    z1_norm = tf.nn.l2_normalize(z1, axis=1)
+    z2_norm = tf.nn.l2_normalize(z2, axis=1)
+    return tf.reduce_sum(z1_norm * z2_norm, axis=1)
+
 
 """
     def train_contrastive_model(
