@@ -560,6 +560,9 @@ class LBGIngestor:
 
     @staticmethod
     def pixel_to_spectype(pixel):
+        """
+        Map pixel index to spectrum type for simulated LBGs.
+        """
         # specific method for simulated LBGs
         if pixel == 0:
             return "LAE"
@@ -571,7 +574,9 @@ class LBGIngestor:
             return "LBGEA"
 
     def show_categories(self, Y):
-
+        """
+        Print the number of samples in each category.
+        """
         if self.spectra_types is None:
             raise ValueError("galaxy_types is not defined")
 
@@ -583,7 +588,16 @@ class LBGIngestor:
     def request_sample(self, sample="VI"):
         """
         Request a specific sample from the datasets.
+        Available samples are:
+        - "VI": Visual Inspection sample of LBGs from tile 80871.
+        - "ELG": ELG sample from deep-fuji.
+        - "QSO": QSO sample from deep-fuji.
+        - "Sim LBG": Simulated LBG sample (all, odd or even)
         """
+        avb_samples = ["VI", "ELG", "QSO"]
+        if sample not in avb_samples or "Sim LBG" not in sample:
+            raise ValueError(f"sample must be one of {avb_samples} or include 'Sim LBG'")
+        
         vi_dir = get_data_dir()
 
         prefix_list = []
@@ -624,6 +638,41 @@ class LBGIngestor:
                 )
                 suffix_list.append("-80871-60min" + str(subset) + ".fits")
                 truth_list.append(self.data_root / "80871_VI.fits")  # TMG and BXU
+
+        elif sample == "ELG":
+            # ELG sample
+            prefix_list = []
+            suffix_list = []
+            truth_list = []
+
+            ### fuji 4x depth
+            prefix_list.append('/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80606/1/coadd-')
+            suffix_list.append('-80606-4xsubset1.fits')
+            truth_list.append(self.data_root / 'VI_ELG_for_CNN_LBG.fits')
+
+            prefix_list.append('/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80608/1/coadd-')
+            suffix_list.append('-80608-4xsubset1.fits')
+            truth_list.append(self.data_root / 'VI_ELG_for_CNN_LBG.fits')
+
+            prefix_list.append('/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80608/2/coadd-')
+            suffix_list.append('-80608-4xsubset2.fits')
+            truth_list.append(self.data_root / 'VI_ELG_for_CNN_LBG.fits')
+
+            prefix_list.append('/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80608/3/coadd-')
+            suffix_list.append('-80608-4xsubset3.fits')
+            truth_list.append(self.data_root / 'VI_ELG_for_CNN_LBG.fits')
+
+            #### tile 80606 loa 1x depth
+            for subset in range(1,3):
+                prefix_list.append('/global/cfs/cdirs/desi/spectro/redux/loa/tiles/1x_depth/80606/'+str(subset)+'/coadd-')
+                suffix_list.append('-80606-1x_depth-'+str(subset)+'.fits')
+                truth_list.append(self.data_root / 'VI_ELG_for_CNN_LBG.fits')
+
+            #### tile 80608 loa 1x depth
+            for subset in range(1,6):
+                prefix_list.append('/global/cfs/cdirs/desi/spectro/redux/loa/tiles/1x_depth/80608/'+str(subset)+'/coadd-')
+                suffix_list.append('-80608-1x_depth-'+str(subset)+'.fits')
+                truth_list.append(self.data_root / 'VI_ELG_for_CNN_LBG.fits')
 
         elif sample == "QSO":
             prefix_list.append(
@@ -919,6 +968,9 @@ class LBGIngestor:
         return X_lbg_final, Y_lbg_final, z_lbg_final, tids_lbg_final, is_augmented_final
 
     def _rescale_and_noise(self, flux_orig, wave_orig, index_max, wavelength_window):
+        """
+        Compute the mean flux and noise in a given wavelength window.
+        """
         window_start = self.l_min + index_max * wavelength_window
         window_end = self.l_min + (index_max + 1) * wavelength_window
         indexes = np.where((wave_orig >= window_start) & (wave_orig < window_end))[0]
@@ -936,6 +988,9 @@ class LBGIngestor:
         return mean_flux, flux_std, (window_start, window_end)
 
     def _resample_flux(self, all_wave, all_flux, target_wave):
+        """
+        Resample the combined flux onto the target wavelength grid using linear interpolation.
+        """
         sort_idx = np.argsort(all_wave)
         interp_func = interp1d(
             all_wave[sort_idx],
@@ -1056,6 +1111,9 @@ class LBGIngestor:
         return self._resample_flux(combined_wave, combined_flux, wave_orig)
 
     def box_offset(self, z, line="LYA", nboxes=13):
+        """"
+        Compute box and offset for a given absorption line at redshift z.
+        """
         wave_to_i = interp1d(
             self.wave, np.arange(len(self.wave)), bounds_error=False, fill_value=-1
         )
@@ -1075,11 +1133,13 @@ class LBGIngestor:
         return box, offset, weights
 
     def objective(self, z, Y, lines=["LYA"], nboxes=13):
-
+        """
+        Compute the objective function for IGM absorption lines.
+        """
         box = []
         sample_weight = []
         for l in lines:
-            box_line, offset_line, weight_line = self.box_offset(
+            box_line, offset_line, _ = self.box_offset(
                 z, line=l, nboxes=nboxes
             )
 
@@ -1096,6 +1156,9 @@ class LBGIngestor:
 
     @staticmethod
     def export_data(fout, tids, data):
+        """
+        Export data and TARGETID to a FITS file.
+        """
         h = fitsio.FITS(fout, "rw", clobber=True)
         h.write(data, extname="DATA")
         tids = np.array(tids)

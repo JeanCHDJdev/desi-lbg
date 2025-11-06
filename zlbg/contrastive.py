@@ -24,7 +24,7 @@ from tensorflow.keras.initializers import glorot_uniform
 from tensorflow.keras import regularizers
 from tensorflow.keras.optimizers import Adam
 from tensorflow.keras.losses import MeanSquaredError
-
+from tensorflow.keras import backend as K
 
 class ContrastiveLearning:
     def __init__(
@@ -409,8 +409,9 @@ def twin_encoder(input_shape, reg_conv=0.0, reg_fc=0, verbose=False) -> Model:
     X = Dense(nfilters_max, activation="linear", name="fc_common")(X)
     X = BatchNormalization()(X)
     X = Activation("relu", name="fc_activation")(X)
-
+    
     embeddings = Dense(256, activation=None)(X)
+    embeddings = Lambda(lambda x: K.l2_normalize(x, axis=1), name="embeddings")(embeddings)
     redshift = Dense(1, activation="linear", name="redshift")(X)
 
     model = Model(inputs=X_input, outputs=[embeddings, redshift], name="Encoder")
@@ -469,69 +470,15 @@ def twin_encoder_v2(
 
     return model
 
-
-def twin_encoder_v3(
-    input_shape, reg_conv=1e-3, reg_fc=5e-3, dropout_rate=0.2, verbose=False
-):
-    """
-    Improved twin encoder with:
-    - Balanced feature capacity between branches
-    - Explicit noise robustness in redshift branch
-    - Better separation of classification and regression features
-    """
-    X_input = Input(input_shape)
-    X = X_input
-
-    # Shared backbone (encoder)
-    nlayers = 4
-    nfilters_max = 100
-    filter_size = 10
-    strides = 2
-    for stage in range(nlayers):
-        X = Conv1D(
-            nfilters_max,
-            filter_size,
-            strides=strides,
-            name=f"conv_{stage+1}",
-            kernel_initializer=glorot_uniform(),
-            kernel_regularizer=regularizers.l2(reg_conv),
-        )(X)
-        X = BatchNormalization(axis=-1)(X)
-        X = Activation("relu")(X)
-
-    X = Flatten()(X)
-    X = Dense(nfilters_max, activation="linear", name="fc_common")(X)
-    X = BatchNormalization()(X)
-    
-    shared_features = Activation("relu", name="fc_activation")(X)
-
-    # ==================== Redshift Branch ==========================
-    reg_features = Dense(
-        256,
-        activation="relu",
-        kernel_regularizer=regularizers.l2(reg_fc),
-        name="reg_fc1",
-    )(shared_features)
-    reg_features = BatchNormalization()(reg_features)
-    reg_features = Dropout(dropout_rate)(reg_features)
-
-    reg_features = Dense(
-        128,
-        activation="relu",
-        kernel_regularizer=regularizers.l2(reg_fc),
-        name="reg_fc2",
-    )(reg_features)
-    reg_features = Dropout(dropout_rate)(reg_features)
-
-    redshift = Dense(1, activation="linear", name="redshift")(reg_features)
-
-    model = Model(inputs=X_input, outputs=[embeddings, redshift])
-    if verbose:
-        model.summary()
-
-    return model
+def similarity(model, x1, x2):
+    z1 = model(x1)
+    z2 = model(x2)
+    z1_norm = tf.nn.l2_normalize(z1, axis=1)
+    z2_norm = tf.nn.l2_normalize(z2, axis=1)
+    return tf.reduce_sum(z1_norm * z2_norm, axis=1)
 
 
+### legacy code for simulated datasets
 def create_pairs(
     filename_truth, spectra_list, pixel_list, ratio_neg_pos=2.0, downsample=1, seed=42
 ):
@@ -626,14 +573,6 @@ def create_pairs(
     )
 
     return X_all, Y_all
-
-
-def similarity(model, x1, x2):
-    z1 = model(x1)
-    z2 = model(x2)
-    z1_norm = tf.nn.l2_normalize(z1, axis=1)
-    z2_norm = tf.nn.l2_normalize(z2, axis=1)
-    return tf.reduce_sum(z1_norm * z2_norm, axis=1)
 
 
 """

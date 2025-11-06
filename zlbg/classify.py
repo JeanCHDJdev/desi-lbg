@@ -34,7 +34,14 @@ def get_class_confidences(sim_matrix, y_train, unique_classes, temperature=1.0):
     Returns confidence scores for each class for each test sample.
     
     Parameters:
-    - temperature: Lower values (0.1-0.5) = more confident, higher (1-2) = more uniform
+    sim_matrix : np.ndarray
+        Similarity matrix of shape (n_test_samples, n_train_samples).
+    y_train : np.ndarray
+        Array of training labels of shape (n_train_samples,).
+    unique_classes : np.ndarray
+        Array of unique class labels.
+    temperature : float
+        Temperature parameter for softmax scaling.
     """
     confidences = []
     
@@ -46,11 +53,13 @@ def get_class_confidences(sim_matrix, y_train, unique_classes, temperature=1.0):
         
         probs = softmax(class_scores / temperature)
         confidences.append(probs)
-    # make sure the maximum confidence for elements in the sample is 1.0
-    print(len(confidences), np.array(confidences).shape, confidences[0])
-    print(np.sum(confidences, axis=1))
-    
-    return np.array(confidences)
+
+    confidences = np.array(confidences)
+    # this makes so that the sum of probabilities for each sample is 1, 
+    # i.e a 0.2 chance for ELGs, a 0.5 chance for QSO, a 0.3 chance for LBG..
+    # For ease of understanding, we normalize such that the max probability per each sample is 1.
+    # therefore, this acts more like a confidence score for each tracer; e.g 1.0 for QSO, 0.6 for LBG, 0.4 for ELG, etc
+    return confidences / np.max(confidences, axis=1, keepdims=True)
 
 def display_predictions(confidences, y_test, unique_classes, spec_labels, spectra_types, n_samples=10):
     """Display predictions with confidence for each class"""
@@ -66,8 +75,8 @@ def display_predictions(confidences, y_test, unique_classes, spec_labels, spectr
             result[f'{label}_conf'] = confidences[i, j]
         
         pred_idx = np.argmax(confidences[i])
-        result['Predicted'] = spec_labels[pred_idx]
-        result['Max_Confidence'] = confidences[i, pred_idx]
+        result['predicted'] = spec_labels[pred_idx]
+        result['max_confidence'] = confidences[i, pred_idx]
         
         results.append(result)
     
@@ -82,7 +91,7 @@ def export_confidences(confidences, unique_classes, spec_labels):
         columns=[f'{label}_confidence' for label in spec_labels]
     )
     
-    conf_df['predicted_class'] = [spec_labels[i] for i in np.argmax(confidences, axis=1)]
+    conf_df['predicted'] = [spec_labels[i] for i in np.argmax(confidences, axis=1)]
     conf_df['max_confidence'] = np.max(confidences, axis=1)
     
     return conf_df

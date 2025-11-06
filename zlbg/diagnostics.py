@@ -1,0 +1,99 @@
+"""
+diagnostics script to generate plots and metrics
+for evaluating classification performance
+"""
+import numpy as np
+import matplotlib.pyplot as plt
+from astropy.io import fits
+
+
+def plot_templates(template_file='/global/cfs/cdirs/desi/users/cmv/lbglae/RRTemplates/lbgV33sp-templates/rrtemplate-lbgV33sp.fits'):
+    hdu_list = fits.open(template_file)
+    fig_1 = plt.figure(1,figsize=(8,3.6))
+
+    hdr = hdu_list["BASIS_VECTORS"].header
+    lamb_rf = np.asarray( hdr["CRVAL1"] + hdr["CDELT1"] * np.arange(hdr["NAXIS1"]), dtype=np.float64)
+    color_list = ['red', 'blue', 'violet', 'green']
+    label_list = ['LBG without LAE', 'LBG with small LAE', 'LBG with medium LAE', 'LBG with strong LAE']
+
+    templates = []
+    mask_nan = np.ones_like(lamb_rf, dtype=bool)
+    for itemp in range(4):
+        te = hdu_list[0].data[itemp]
+        templates.append(te)
+        mask_nan &= np.isfinite(te)
+
+        plt.plot(lamb_rf, te, color=color_list[itemp], lw=0.3, label=label_list[itemp])
+    templates = np.array(templates)
+
+    lamb_rf = lamb_rf[mask_nan]
+    templates = templates[:, mask_nan]
+
+    plt.xlim(600,2800.)
+    plt.ylim(-0.04, 0.15)
+    plt.xlabel("REST-FRAME WAVELENGTH [A]")
+    plt.ylabel("FLUX [arbitrary units]")
+    plt.title("LBG templates")
+    plt.grid()
+    plt.legend(loc='upper right',fontsize=12)
+    plt.show()
+
+    return templates, lamb_rf
+
+def plot_pca_comparison(coeffs=(0, 1), original_coeffs=None, augmented_coeffs=None, z_train_ori_lbg=None, z_train_lbg=None):
+    plt.figure(2, figsize=(6,3.8))
+    scatter1 = plt.scatter(
+        original_coeffs[:, coeffs[0]], 
+        original_coeffs[:, coeffs[1]], 
+        c=z_train_ori_lbg ,  
+        cmap='viridis',
+        alpha=0.6, 
+        s=10,
+        marker='s',
+        label='Original',
+        vmin=2,
+        vmax=4.5
+    )
+
+    scatter2 = plt.scatter(
+        augmented_coeffs[:, coeffs[0]], 
+        augmented_coeffs[:, coeffs[1]], 
+        c=z_train_lbg[1::2], 
+        cmap='plasma',
+        alpha=0.6, 
+        s=10,
+        marker='o',
+        label='Augmented',
+        vmin=2,
+        vmax=4.5
+    )
+
+    cbar1 = plt.colorbar(scatter1, ax=plt.gca(), pad=0.02, aspect=30)
+    cbar1.set_label('Redshift (Original)', fontsize=12)
+
+    plt.legend(fontsize=16, loc='best', markerscale=3)
+    plt.xlabel(f'PCA {coeffs[0]}', fontsize=14)
+    plt.ylabel(f'PCA {coeffs[1]}', fontsize=14)
+    plt.title('PCA space (colored by redshift)', fontsize=16)
+    plt.grid(alpha=0.4)
+    plt.tight_layout()
+    plt.show()
+
+def plot_pca_eigenvalues(lbg_ingestor, pca):
+    plt.figure(3, figsize=(10,4.5))
+    n_c = 5
+    colors = plt.get_cmap('plasma')(np.linspace(0, 1, n_c))
+    for i in range(n_c):
+        plt.plot(lbg_ingestor.wave, pca.components_[i]+0.3*i, lw=2, label=f'PC {i}, explained var: {pca.explained_variance_ratio_[i]:.3f}')
+        plt.axhline(0.3*i, color='gray', lw=1, ls='--')
+    cam_edges = [(3600,5930), (5600,7720), (7470,9800)]
+    cam_colors = ['blue', 'green', 'red']
+    for i_cam in range(3):
+        plt.axvspan(cam_edges[i_cam][0], cam_edges[i_cam][1], color=cam_colors[i_cam], alpha=0.1)
+
+    plt.grid()
+    plt.legend(loc='upper right', ncols=2)
+    plt.ylim(-0.2, 1.5)
+    plt.title('PCA components')
+    plt.xlabel('Wavelength [A]')
+    plt.ylabel('Flux [arbitrary units]')
