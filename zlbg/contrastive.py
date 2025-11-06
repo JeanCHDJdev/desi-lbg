@@ -26,6 +26,7 @@ from tensorflow.keras.optimizers import Adam
 from tensorflow.keras.losses import MeanSquaredError
 from tensorflow.keras import backend as K
 
+
 class ContrastiveLearning:
     def __init__(
         self,
@@ -409,9 +410,11 @@ def twin_encoder(input_shape, reg_conv=0.0, reg_fc=0, verbose=False) -> Model:
     X = Dense(nfilters_max, activation="linear", name="fc_common")(X)
     X = BatchNormalization()(X)
     X = Activation("relu", name="fc_activation")(X)
-    
+
     embeddings = Dense(256, activation=None)(X)
-    embeddings = Lambda(lambda x: K.l2_normalize(x, axis=1), name="embeddings")(embeddings)
+    embeddings = Lambda(lambda x: K.l2_normalize(x, axis=1), name="embeddings")(
+        embeddings
+    )
     redshift = Dense(1, activation="linear", name="redshift")(X)
 
     model = Model(inputs=X_input, outputs=[embeddings, redshift], name="Encoder")
@@ -469,6 +472,7 @@ def twin_encoder_v2(
         model.summary()
 
     return model
+
 
 def similarity(model, x1, x2):
     z1 = model(x1)

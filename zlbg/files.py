@@ -596,8 +596,10 @@ class LBGIngestor:
         """
         avb_samples = ["VI", "ELG", "QSO"]
         if sample not in avb_samples or "Sim LBG" not in sample:
-            raise ValueError(f"sample must be one of {avb_samples} or include 'Sim LBG'")
-        
+            raise ValueError(
+                f"sample must be one of {avb_samples} or include 'Sim LBG'"
+            )
+
         vi_dir = get_data_dir()
 
         prefix_list = []
@@ -646,33 +648,49 @@ class LBGIngestor:
             truth_list = []
 
             ### fuji 4x depth
-            prefix_list.append('/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80606/1/coadd-')
-            suffix_list.append('-80606-4xsubset1.fits')
-            truth_list.append(self.data_root / 'VI_ELG_for_CNN_LBG.fits')
+            prefix_list.append(
+                "/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80606/1/coadd-"
+            )
+            suffix_list.append("-80606-4xsubset1.fits")
+            truth_list.append(self.data_root / "VI_ELG_for_CNN_LBG.fits")
 
-            prefix_list.append('/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80608/1/coadd-')
-            suffix_list.append('-80608-4xsubset1.fits')
-            truth_list.append(self.data_root / 'VI_ELG_for_CNN_LBG.fits')
+            prefix_list.append(
+                "/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80608/1/coadd-"
+            )
+            suffix_list.append("-80608-4xsubset1.fits")
+            truth_list.append(self.data_root / "VI_ELG_for_CNN_LBG.fits")
 
-            prefix_list.append('/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80608/2/coadd-')
-            suffix_list.append('-80608-4xsubset2.fits')
-            truth_list.append(self.data_root / 'VI_ELG_for_CNN_LBG.fits')
+            prefix_list.append(
+                "/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80608/2/coadd-"
+            )
+            suffix_list.append("-80608-4xsubset2.fits")
+            truth_list.append(self.data_root / "VI_ELG_for_CNN_LBG.fits")
 
-            prefix_list.append('/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80608/3/coadd-')
-            suffix_list.append('-80608-4xsubset3.fits')
-            truth_list.append(self.data_root / 'VI_ELG_for_CNN_LBG.fits')
+            prefix_list.append(
+                "/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80608/3/coadd-"
+            )
+            suffix_list.append("-80608-4xsubset3.fits")
+            truth_list.append(self.data_root / "VI_ELG_for_CNN_LBG.fits")
 
             #### tile 80606 loa 1x depth
-            for subset in range(1,3):
-                prefix_list.append('/global/cfs/cdirs/desi/spectro/redux/loa/tiles/1x_depth/80606/'+str(subset)+'/coadd-')
-                suffix_list.append('-80606-1x_depth-'+str(subset)+'.fits')
-                truth_list.append(self.data_root / 'VI_ELG_for_CNN_LBG.fits')
+            for subset in range(1, 3):
+                prefix_list.append(
+                    "/global/cfs/cdirs/desi/spectro/redux/loa/tiles/1x_depth/80606/"
+                    + str(subset)
+                    + "/coadd-"
+                )
+                suffix_list.append("-80606-1x_depth-" + str(subset) + ".fits")
+                truth_list.append(self.data_root / "VI_ELG_for_CNN_LBG.fits")
 
             #### tile 80608 loa 1x depth
-            for subset in range(1,6):
-                prefix_list.append('/global/cfs/cdirs/desi/spectro/redux/loa/tiles/1x_depth/80608/'+str(subset)+'/coadd-')
-                suffix_list.append('-80608-1x_depth-'+str(subset)+'.fits')
-                truth_list.append(self.data_root / 'VI_ELG_for_CNN_LBG.fits')
+            for subset in range(1, 6):
+                prefix_list.append(
+                    "/global/cfs/cdirs/desi/spectro/redux/loa/tiles/1x_depth/80608/"
+                    + str(subset)
+                    + "/coadd-"
+                )
+                suffix_list.append("-80608-1x_depth-" + str(subset) + ".fits")
+                truth_list.append(self.data_root / "VI_ELG_for_CNN_LBG.fits")
 
         elif sample == "QSO":
             prefix_list.append(
@@ -746,12 +764,12 @@ class LBGIngestor:
             return tids, X, Y, z
 
         return self.read_tiles_desi(prefix_list, suffix_list, truth_list)
-    
+
     @staticmethod
     def zscore_spectra(flux, sigma_clip_level=None):
         """
         Z-score normalize an array of spectra with optional sigma clipping.
-        
+
         Parameters
         ----------
         flux : np.ndarray
@@ -760,7 +778,7 @@ class LBGIngestor:
         sigma_clip_level : float, optional
             If provided, sigma-clip outliers at this level before computing statistics.
             Typical values: 2-3. If None, no clipping is applied.
-        
+
         Returns
         -------
         normalized : np.ndarray
@@ -768,11 +786,11 @@ class LBGIngestor:
             Each spectrum will have mean ≈ 0 and std ≈ 1.
         """
         flux = np.asarray(flux)
-        is_1d = (flux.ndim == 1)
-        
+        is_1d = flux.ndim == 1
+
         if is_1d:
             flux = flux.reshape(1, -1)
-        
+
         if sigma_clip_level is not None:
             clipped = sigma_clip(flux, sigma=sigma_clip_level, axis=1, maxiters=5)
             median = np.ma.median(clipped, axis=1, keepdims=True)
@@ -781,15 +799,16 @@ class LBGIngestor:
         else:
             mean = np.mean(flux, axis=1, keepdims=True)
             std = np.std(flux, axis=1, keepdims=True)
-            
-            assert np.all(std > 0), "Standard deviation is zero for at least one spectrum."
+
+            assert np.all(
+                std > 0
+            ), "Standard deviation is zero for at least one spectrum."
             normalized = (flux - mean) / std
-        
+
         if is_1d:
             return normalized.squeeze()
-        
+
         return normalized
-        
 
     def augment_dataset(
         self,
@@ -853,7 +872,7 @@ class LBGIngestor:
 
         if n_augment == 1:
             return X, Y, z, tids, np.zeros(len(tids), dtype=bool)
-        
+
         #### here we do the data augmentation in redshift. The data augmentation is already done in noise / photometry by subsampling
         # exposures. Our goal here is to shift the local redshift of sources and complete the spectrum to match the wavelength coverage
         # of DESI. This augmentation is only done on the LBGs, LAEs, and LBGEAs. We complete the spectrum with templates on the wavelengths
@@ -867,7 +886,9 @@ class LBGIngestor:
         assert n_windows > 0, "n_windows must be greater than 0"
         assert n_augment >= 1, "n_augment must be at least 1"
 
-        assert len(wl_template) == templates.shape[1], "wl_template must match templates data shape"
+        assert (
+            len(wl_template) == templates.shape[1]
+        ), "wl_template must match templates data shape"
 
         ## z_score both X and templates to be consistent
         # if do_zscore:
@@ -910,7 +931,9 @@ class LBGIngestor:
                 spec_index = i * n_augment + n
 
                 if n == 0:
-                    is_augmented[spec_index] = False # default value is false here anyway
+                    is_augmented[spec_index] = (
+                        False  # default value is false here anyway
+                    )
                     X_lbg_aug[spec_index, :] = X_no_contam[i, :]
                     z_lbg_aug[spec_index] = z_no_contam[i]
                 else:
@@ -1058,9 +1081,8 @@ class LBGIngestor:
         edge_median = np.median(edge_flux_pos)
         flux_std = np.std(edge_flux)
 
-        
         template_edge_pos = template_edge[template_edge > 0]
-        if len(template_edge_pos) == 0 and not do_zscore: 
+        if len(template_edge_pos) == 0 and not do_zscore:
             raise ValueError("No positive template flux in edge window")
 
         template_median = np.median(template_edge_pos)
@@ -1068,13 +1090,19 @@ class LBGIngestor:
         assert rescale_flux > 0, "Rescale factor must be positive"
 
         flux_to_add = rescale_flux * template_interp(wave_to_add)
-        noise = self.rng.normal(0.0, flux_std if not do_zscore else 1, size=len(wave_to_add))
+        noise = self.rng.normal(
+            0.0, flux_std if not do_zscore else 1, size=len(wave_to_add)
+        )
         flux_to_add += noise
 
         # --- z-score
         if do_zscore:
-            flux_to_add = self.zscore_spectra(flux_to_add, sigma_clip_level=sigma_clip_level)
-            flux_orig = self.zscore_spectra(flux_orig, sigma_clip_level=sigma_clip_level)
+            flux_to_add = self.zscore_spectra(
+                flux_to_add, sigma_clip_level=sigma_clip_level
+            )
+            flux_orig = self.zscore_spectra(
+                flux_orig, sigma_clip_level=sigma_clip_level
+            )
 
         # --- linear blending
         if blend_window > 0:
@@ -1092,10 +1120,15 @@ class LBGIngestor:
                 obs_w = new_wave[obs_mask]
                 tpl_w = wave_to_add[tpl_mask]
 
-                w_obs = 0.5 * (1 + np.cos(np.pi * (obs_w - blend_start) / (blend_end - blend_start)))
+                w_obs = 0.5 * (
+                    1
+                    + np.cos(np.pi * (obs_w - blend_start) / (blend_end - blend_start))
+                )
                 w_tpl = 1 - w_obs
 
-                blended_flux_obs = w_obs * flux_orig[obs_mask] + w_tpl * np.interp(obs_w, tpl_w, flux_to_add[tpl_mask])
+                blended_flux_obs = w_obs * flux_orig[obs_mask] + w_tpl * np.interp(
+                    obs_w, tpl_w, flux_to_add[tpl_mask]
+                )
                 flux_orig[obs_mask] = blended_flux_obs
 
                 blended_flux_tpl = np.interp(tpl_w, obs_w, blended_flux_obs)
@@ -1111,7 +1144,7 @@ class LBGIngestor:
         return self._resample_flux(combined_wave, combined_flux, wave_orig)
 
     def box_offset(self, z, line="LYA", nboxes=13):
-        """"
+        """ "
         Compute box and offset for a given absorption line at redshift z.
         """
         wave_to_i = interp1d(
@@ -1139,9 +1172,7 @@ class LBGIngestor:
         box = []
         sample_weight = []
         for l in lines:
-            box_line, offset_line, _ = self.box_offset(
-                z, line=l, nboxes=nboxes
-            )
+            box_line, offset_line, _ = self.box_offset(z, line=l, nboxes=nboxes)
 
             # first method with features only for LBGs
             w = Y.argmax(axis=1) == 3
