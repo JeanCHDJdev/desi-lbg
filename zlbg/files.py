@@ -72,7 +72,7 @@ class LBGIngestor:
                 "LBGEA",
                 "LAE",
                 "STAR",
-            ]  # ,
+            ]
             self.map_to_spectra_class = {
                 "GALAXY": "ELG",
                 "ELG": "ELG",
@@ -87,15 +87,43 @@ class LBGIngestor:
             }
             self.with_z_crit = ["ELG", "GALAXY", "QSO", "LBG", "LAE", "LBGEA"]
         elif self.classification == "VI_CLASS":
-            self.spectra_types = ["UNKNOWN", "BAD", "ELG", "QSO", "LBG"]
+            self.spectra_types = ["UNKNOWN", "ELG", "QSO", "LBG", "BAD"]
             self.map_to_spectra_class = {
                 "UNKNOWN": "UNKNOWN",
-                "BAD": "BAD",
                 "ELG": "ELG",
                 "QSO": "QSO",
                 "LBG": "LBG",
+                "BAD": "BAD",
             }
             self.with_z_crit = ["ELG", "QSO", "LBG"]
+        elif self.classification is None:
+            self.spectra_types = None
+            self.map_to_spectra_class = {}
+            self.with_z_crit = None
+        
+        if self.spectra_types is not None:
+            self.original_spectra_types = self.spectra_types.copy()
+        else:
+            self.original_spectra_types = None
+            
+        self.lbg_lines = [
+            "LYB",
+            "CIII(1175)",
+            "SiII(1190)",
+            "SiIII(1207)",
+            "LYA",
+            "LYA(em)",
+            "SiII(1260)",
+            "OI(1302)",
+            "SiII(1304)",
+            "CII(1335)",
+            "SiIV(1394)",
+            "SiIV(1403)",
+            "SiII(1527)",
+            "CIV(1548)",
+            "AlII(1671)",
+            "CIII(1909)",
+        ]
 
         self.absorber_IGM = {
             "Halpha": 6562.8,
@@ -350,7 +378,8 @@ class LBGIngestor:
         truth_tids = truth_data["TARGETID"][:]
         z_conf = truth_data["VI_QUALITY"][:]
         z_truth = truth_data["VI_Z"]
-        objclass = truth_data[self.classification][:]
+        if self.classification is not None:
+            objclass = truth_data[self.classification][:]
 
         # Remove any items that don't have a matching truth entry.
         in_truth = np.isin(tids, truth_tids)
@@ -362,9 +391,13 @@ class LBGIngestor:
         # Making these dicts for easier access when we pass them off to labelize
         z_conf_dict = {t: z_conf[i] for i, t in enumerate(truth_tids)}
         z_dict = {t: z_truth[i] for i, t in enumerate(truth_tids)}
-        obj_dict = {t: objclass[i] for i, t in enumerate(truth_tids)}
 
-        objclass = np.asarray([obj_dict[t] for t in tids])
+        if self.classification is not None:
+            obj_dict = {t: objclass[i] for i, t in enumerate(truth_tids)}
+            objclass = np.asarray([obj_dict[t] for t in tids])
+        else:
+            objclass = None
+
         z_conf = np.asarray([z_conf_dict[t] for t in tids])
         z = np.asarray([z_dict[t] for t in tids])
 
@@ -473,15 +506,57 @@ class LBGIngestor:
         if Y.shape[1] != len(self.spectra_types):
             raise ValueError("Y does not have the correct number of columns")
         assert np.all(np.isin(types, self.spectra_types)), "types not in spectra_types"
-        idx = [self.spectra_types.index(t) for t in types]
+        idx = [self.spectra_types.index(t) for t in types if t in self.spectra_types]
         return (Y[:, idx] == 1).any(axis=1)
+
+    def reclassify(self, Y):
+        ## kind of a hardcoded method to contract labels into unknown, bad, lbg, elg, qso
+        """
+        Contract the one-hot encoded label matrix into a smaller set of labels:
+        - UNKNOWN
+        - ELG
+        - QSO
+        - LBG (includes LBG, LAE, LBGEA)
+        - BAD
+        from the original set of labels (spectra_types).
+        only works for VI_spectype classification for now.
+        """
+        if self.classification != "VI_spectype":
+            raise ValueError("contract_labels only works for VI_spectype classification")
+        if Y.shape[1] != len(self.original_spectra_types):
+            raise ValueError("Y does not have the correct number of columns")
+
+        n_samples = Y.shape[0]
+        Y_contracted = np.zeros((n_samples, 5), dtype=Y.dtype)
+        label_map = {
+            "UNKNOWN": 0,
+            "ELG": 1,
+            "QSO": 2,
+            "LBG": 3,
+            "LAE": 3,
+            "LBGEA": 3,
+            "BAD": 4,
+        }
+        for i, label in enumerate(self.original_spectra_types):
+            if label in label_map:
+                Y_contracted[:, label_map[label]] += Y[:, i]
+        assert np.all(
+            Y_contracted.sum(axis=1) == 1
+        ), "Each sample must belong to exactly one contracted class"
+
+        ## assume the new classification
+        self.classification = "VI_CLASS"
+        self.spectra_types = ["UNKNOWN", "ELG", "QSO", "LBG", "BAD"]
+        return Y_contracted
+
 
     def labelize(self, objclass, z, z_conf):
         """
         Labelize dataset as a one-hot encoding matrix based on the configured classification type.
         """
         if self.classification is None:
-            raise ValueError("classification is not defined")
+            # hardcoded number of labels for shaping, doesnt matter really
+            return np.full((len(z), 5), 0, dtype=int)
 
         objclass_upper = np.char.upper(objclass)
         mapped_classes = np.array(
@@ -525,13 +600,14 @@ class LBGIngestor:
         Rules:
         - LBGs listed in `no_train_tids_lbgs` are held out for testing.
         - Bad/Unknown labeled objects always go to the test set.
-        - Contaminants are split randomly with probability `test_size`.
+        - Contaminants are split randomly with probability `test_size` on the unique TIDS
+        (such that we do not use the same target in both train and test, but at e.g. different exposure times.
         - Remaining LBGs and non-test contaminants go to train.
         """
         label_names = self.spectra_types
-        idx_lbgs = [label_names.index(n) for n in ["LBG", "LAE", "LBGEA"]]
-        idx_bad_unknown = [label_names.index(n) for n in ["BAD", "UNKNOWN"]]
-        idx_contaminants = [label_names.index(n) for n in ["ELG", "QSO", "STAR"]]
+        idx_lbgs = [label_names.index(n) for n in ["LBG", "LAE", "LBGEA"] if n in label_names]
+        idx_bad_unknown = [label_names.index(n) for n in ["BAD", "UNKNOWN"] if n in label_names]
+        idx_contaminants = [label_names.index(n) for n in ["ELG", "QSO", "STAR"] if n in label_names]
 
         is_lbg = (Y[:, idx_lbgs] == 1).any(axis=1)
         is_bad_or_unknown = (Y[:, idx_bad_unknown] == 1).any(axis=1)
@@ -542,8 +618,11 @@ class LBGIngestor:
 
         is_lbg_train = is_lbg & ~np.isin(tids, no_train_tids_lbgs)
 
-        random_split = self.rng.random(len(tids))
-        is_contaminant_test = is_contaminant & (random_split < test_size)
+        unique_contam_tids = np.unique(tids[is_contaminant])
+        random_split_unique = self.rng.random(len(unique_contam_tids))
+        contam_test_tids = unique_contam_tids[random_split_unique < test_size]
+
+        is_contaminant_test = is_contaminant & np.isin(tids, contam_test_tids)
         is_contaminant_train = is_contaminant & ~is_contaminant_test
 
         is_test = (
@@ -551,12 +630,24 @@ class LBGIngestor:
         )
         is_train = is_lbg_train | is_contaminant_train
 
+        ## Sanity checks that the train / test / split procedure worked as intended
+        # 1) if an object is in train, it cannot be in test
         assert np.all(~(is_train & is_test)), "Training and test sets overlap!"
+        # 2) all objects must be in either train or test
         assert np.all(
             is_train | is_test
         ), "Some objects are neither in training nor test sets!"
+        # 3) no LBGs from the no-train list are in the training set
+        assert (np.intersect1d(tids[is_train], no_train_tids_lbgs).size == 0), "Some train IDs are in the no-train list."
+        # 4) all bad/unknown objects are in the test set
+        assert np.all(is_bad_or_unknown <= is_test), "Some bad/unknown objects are in the training set!"
+        # 5) All contaminants have unique TIDs in either train or test, not both
+        assert (
+            np.intersect1d(np.unique(tids[is_contaminant_train]), contam_test_tids).size == 0
+        ), "Some contaminant TIDs are in both training and test sets!"
 
         return is_train, is_test
+
 
     @staticmethod
     def pixel_to_spectype(pixel):
@@ -595,7 +686,7 @@ class LBGIngestor:
         - "Sim LBG": Simulated LBG sample (all, odd or even)
         """
         avb_samples = ["VI", "ELG", "QSO"]
-        if sample not in avb_samples or "Sim LBG" not in sample:
+        if sample not in avb_samples and "Sim LBG" not in sample:
             raise ValueError(
                 f"sample must be one of {avb_samples} or include 'Sim LBG'"
             )

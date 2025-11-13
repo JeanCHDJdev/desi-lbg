@@ -11,60 +11,101 @@ from sklearn.metrics import confusion_matrix
 from sklearn.metrics.pairwise import cosine_similarity
 from scipy.special import softmax
 
+def unique_labels(y):
+    """Get sorted unique labels from an array"""
+    return np.array(sorted(list(set(y))))
 
 def predict_from_similarity(sim_matrix, y_train, statistic="mean"):
-    unique_classes = np.array(sorted(list(set(y_train))))
-    y_pred_classes = []
-    for i in range(sim_matrix.shape[0]):
-        summary_values = []
-        for y in unique_classes:
-            mask = y_train == y
-            if statistic == "mean":
-                summary_values.append(np.mean(sim_matrix[i][mask]))
-            elif statistic == "median":
-                summary_values.append(np.median(sim_matrix[i][mask]))
-            elif statistic == "argmax":
-                summary_values.append(np.max(sim_matrix[i][mask]))
-            else:
-                raise ValueError("Statistic must be 'mean', 'median', or 'argmax'")
-        y_pred_classes.append(unique_classes[np.argmax(summary_values)])
-    return np.array(y_pred_classes)
-
-
-def get_class_confidences(sim_matrix, y_train, unique_classes, temperature=1.0):
     """
-    Returns confidence scores for each class for each test sample.
+    Predicts class labels for test samples based on similarity statistics.
 
-    Parameters:
+    Parameters
+    ----------
     sim_matrix : np.ndarray
         Similarity matrix of shape (n_test_samples, n_train_samples).
     y_train : np.ndarray
-        Array of training labels of shape (n_train_samples,).
-    unique_classes : np.ndarray
-        Array of unique class labels.
-    temperature : float
-        Temperature parameter for softmax scaling.
+        Training labels of shape (n_train_samples,).
+    statistic : str, optional
+        Statistic to summarize similarities per class.
+        Options: "mean", "median", or "argmax". Default is "mean".
+
+    Returns
+    -------
+    np.ndarray
+        Predicted class labels of shape (n_test_samples,).
     """
+    unique_classes = unique_labels(y_train)
+    y_pred = []
+
+    for i in range(sim_matrix.shape[0]):
+        class_scores = []
+        for c in unique_classes:
+            mask = y_train == c
+            if statistic == "mean":
+                score = np.mean(sim_matrix[i][mask])
+            elif statistic == "median":
+                score = np.median(sim_matrix[i][mask])
+            elif statistic == "argmax":
+                score = np.max(sim_matrix[i][mask])
+            else:
+                raise ValueError("Statistic must be 'mean', 'median', or 'argmax'")
+            class_scores.append(score)
+
+        y_pred.append(unique_classes[np.argmax(class_scores)])
+
+    return np.array(y_pred)
+
+
+def get_class_confidences(sim_matrix, y_train, temperature=1.0, statistic="median"):
+    """
+    Computes per-class confidence scores for test samples based on similarity statistics.
+
+    Parameters
+    ----------
+    sim_matrix : np.ndarray
+        Similarity matrix of shape (n_test_samples, n_train_samples).
+    y_train : np.ndarray
+        Training labels of shape (n_train_samples,).
+    temperature : float, optional
+        Temperature parameter for softmax scaling. Default is 1.0.
+    statistic : str, optional
+        Statistic to summarize similarities per class before softmax.
+        Options: "mean", "median", or "argmax". Default is "median".
+
+    Returns
+    -------
+    np.ndarray
+        Confidence scores of shape (n_test_samples, n_classes),
+        normalized so that the max confidence per sample is 1.
+    """
+    unique_classes = unique_labels(y_train)
     confidences = []
 
     for i in range(sim_matrix.shape[0]):
-        class_scores = np.array(
-            [np.median(sim_matrix[i][y_train == c]) for c in unique_classes]
-        )
+        class_scores = []
+        for c in unique_classes:
+            mask = y_train == c
+            if statistic == "mean":
+                score = np.mean(sim_matrix[i][mask])
+            elif statistic == "median":
+                score = np.median(sim_matrix[i][mask])
+            elif statistic == "argmax":
+                score = np.max(sim_matrix[i][mask])
+            else:
+                raise ValueError("Statistic must be 'mean', 'median', or 'argmax'")
+            class_scores.append(score)
 
+        class_scores = np.array(class_scores)
         probs = softmax(class_scores / temperature)
         confidences.append(probs)
 
     confidences = np.array(confidences)
-    # this makes so that the sum of probabilities for each sample is 1,
-    # i.e a 0.2 chance for ELGs, a 0.5 chance for QSO, a 0.3 chance for LBG..
-    # For ease of understanding, we normalize such that the max probability per each sample is 1.
-    # therefore, this acts more like a confidence score for each tracer; e.g 1.0 for QSO, 0.6 for LBG, 0.4 for ELG, etc
+    # Normalize so each sample's max probability is 1
     return confidences / np.max(confidences, axis=1, keepdims=True)
 
 
 def display_predictions(
-    confidences, y_test, unique_classes, spec_labels, spectra_types, n_samples=10
+    confidences, y_test, spec_labels, n_samples=10
 ):
     """Display predictions with confidence for each class"""
 
@@ -85,7 +126,7 @@ def display_predictions(
     return df
 
 
-def export_confidences(confidences, unique_classes, spec_labels):
+def export_confidences(confidences, spec_labels):
     """Export confidence scores for test samples"""
 
     conf_df = pd.DataFrame(
@@ -169,7 +210,8 @@ def compute_combined_metrics(
     }
 
 
-def compute_per_class_metrics(confidences, y_test, unique_classes, threshold):
+def compute_per_class_metrics(confidences, y_test, y_train, threshold):
+    unique_classes = np.array(sorted(list(set(y_train))))
     metrics = {}
 
     for class_idx, class_label in enumerate(unique_classes):

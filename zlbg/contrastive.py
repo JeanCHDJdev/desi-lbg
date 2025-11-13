@@ -113,12 +113,10 @@ class ContrastiveLearning:
         Returns:
             Scalar loss.
         """
-        temperature = self.temperature
         batch_size = tf.shape(embeddings)[0]
         embeddings = tf.math.l2_normalize(embeddings, axis=1)
 
-        # [B, B] similarity matrix
-        sim_matrix = tf.matmul(embeddings, embeddings, transpose_b=True) / temperature
+        sim_matrix = tf.matmul(embeddings, embeddings, transpose_b=True) / self.temperature
         self_mask = 1.0 - tf.eye(batch_size)
         sim_matrix_no_self = sim_matrix * self_mask
 
@@ -138,7 +136,7 @@ class ContrastiveLearning:
             anchor_weights = tf.gather(weight_matrix, anchor_labels)  # [B, C]
             pairwise_weights = tf.gather(
                 anchor_weights, positive_labels, axis=1
-            )  # [B, B]
+            ) 
         else:
             pairwise_weights = tf.ones_like(log_prob)
 
@@ -461,11 +459,10 @@ def twin_encoder_v2(
     embeddings = Dense(256, activation=None, name="embeddings")(cls_features)
 
     # Redshift branch
-    reg_features = Dense(
-        128, activation="relu", kernel_regularizer=regularizers.l2(reg_fc)
-    )(X)
-    reg_features = Dropout(dropout_rate)(reg_features)
-    redshift = Dense(1, activation="linear", name="redshift")(reg_features)
+    z = Dense(128, activation="relu", kernel_regularizer=regularizers.l2(reg_fc))(X)
+    z = Dropout(0.2)(z)
+    z = Dense(64, activation="relu", kernel_regularizer=regularizers.l2(reg_fc))(z)
+    redshift = Dense(1, activation="linear", name="redshift")(z)
 
     model = Model(inputs=X_input, outputs=[embeddings, redshift])
     if verbose:
