@@ -150,6 +150,7 @@ class ContrastiveLearning:
 
         return loss
 
+
     def train(
         self,
         x,
@@ -161,6 +162,7 @@ class ContrastiveLearning:
         weight_matrix=None,
         alpha=1.0,
         should_predict_redshift=["LBG", "LBGEA", "LAE"],
+        warmup_epochs=10,
     ):
         """
         Train the contrastive learning model using SupCon + redshift regression.
@@ -169,7 +171,12 @@ class ContrastiveLearning:
             y: [N_samples * N_labels] (one hot) or [N_samples] (int) array of class labels
             z: [N_samples] redshift values
             alpha: float, weight for redshift MSE loss
+            warmup_epochs: int, number of epochs for contrastive-only training
         """
+        x = x.astype(np.float32)
+        y = y.astype(np.float32)
+        z = z.astype(np.float32)
+    
         model = self.model
         optimizer = Adam(learning_rate=learning_rate)
         losses = []
@@ -190,11 +197,18 @@ class ContrastiveLearning:
         for epoch in range(epochs):
             print(f"\nEpoch {epoch+1}/{epochs}")
 
-            if epoch < 5:
-                al = 0.0  # warm-up phase, only contrastive loss
+            if epoch < warmup_epochs:
+                al = alpha * (epoch / warmup_epochs)
             else:
-                al = alpha  # use provided alpha
-            epoch_losses = []
+                al = alpha
+            
+            print(f"Alpha (redshift loss weight): {al:.4f}")
+            epoch_losses = {
+                "loss": [],
+                "supcon": [],
+                "z_loss": [],
+                "alpha": al,
+            }
 
             indices = self.rng.permutation(n_samples)
             x_shuffle = x[indices]
@@ -216,37 +230,36 @@ class ContrastiveLearning:
                         loss_contrastive = self.compute_loss(
                             embeddings, batch_y, weight_matrix=weight_matrix
                         )
-                        # mask out certain types when doing redshift inference (e.g if tagged as a contaminant, do not try to predict z)
-                        # compute only on LBG, LBGEA, LAE. batch_y is one hot encoded. Columns correspond to the index from ingestor.label_to_index
                         if (
                             should_predict_redshift is None
                             or len(should_predict_redshift) == 0
                         ):
-                            loss_redshift = MeanSquaredError()(batch_z, redshift_pred)
+                            # relative MSE
+                            loss_redshift = tf.reduce_mean(
+                                tf.abs((redshift_pred - batch_z) / (batch_z + 0.01))
+                            )
                         else:
+                            mask_indices = [
+                                spectra_types.index(s) for s in should_predict_redshift
+                            ]
                             mask = tf.reduce_any(
                                 tf.equal(
                                     tf.expand_dims(batch_y, axis=-1),
-                                    [
-                                        spectra_types.index(s)
-                                        for s in should_predict_redshift
-                                    ],
+                                    mask_indices,
                                 ),
                                 axis=-1,
                             )
-
-                            maskf = tf.reshape(tf.cast(mask, tf.float32), [-1, 1])
-                            batch_z = tf.reshape(tf.cast(batch_z, tf.float32), [-1, 1])
-
-                            m_batch_z = batch_z * maskf
-                            m_pred_z = redshift_pred * maskf
-
-                            non_zero_mask = tf.not_equal(m_batch_z, 0.0)
-                            m_batch_z = tf.boolean_mask(m_batch_z, non_zero_mask)
-                            m_pred_z = tf.boolean_mask(m_pred_z, non_zero_mask)
-
-                            loss_redshift = tf.keras.losses.MeanSquaredError()(
-                                m_batch_z, m_pred_z
+                            
+                            # Only compute loss on masked samples
+                            valid_z = tf.boolean_mask(batch_z, mask)
+                            valid_pred = tf.boolean_mask(redshift_pred, mask)
+                            
+                            loss_redshift = tf.cond(
+                                tf.size(valid_z) > 0,
+                                lambda: tf.reduce_mean(
+                                    tf.abs((valid_pred - valid_z) / (1 + valid_z))
+                                ),
+                                lambda: tf.constant(0.0)
                             )
 
                         loss = loss_contrastive + al * loss_redshift
@@ -254,17 +267,23 @@ class ContrastiveLearning:
                     gradients = tape.gradient(loss, model.trainable_variables)
                     optimizer.apply_gradients(zip(gradients, model.trainable_variables))
 
-                    epoch_losses.append(float(loss))
+                    epoch_losses['loss'].append(float(loss))
+                    epoch_losses['supcon'].append(float(loss_contrastive))
+                    epoch_losses['z_loss'].append(float(loss_redshift))
+                    
                     pbar.set_postfix(
                         {
                             "loss": f"{float(loss):.4f}",
                             "supcon": f"{float(loss_contrastive):.4f}",
-                            "z_mse": f"{float(loss_redshift):.4f}",
+                            "z_loss": f"{float(loss_redshift):.4f}",
                         }
                     )
                     pbar.update(1)
+                print(f"Epoch loss: {np.mean(epoch_losses['loss']):.4f}")
+                print(f"  SupCon loss: {np.mean(epoch_losses['supcon']):.4f}")
+                print(f"  Redshift loss: {np.mean(epoch_losses['z_loss']):.4f}")
 
-            avg_loss = np.mean(epoch_losses)
+            avg_loss = np.mean(epoch_losses['loss'])
             losses.append(avg_loss)
 
         return losses
@@ -426,6 +445,10 @@ def twin_encoder(input_shape, reg_conv=0.0, reg_fc=0, verbose=False) -> Model:
 def twin_encoder_v2(
     input_shape, reg_conv=1e-3, reg_fc=5e-3, dropout_rate=0.2, verbose=False
 ) -> Model:
+    """
+    Encoder model with separate branches for embeddings and redshift.
+    Redshift branch splits BEFORE embedding normalization to avoid constraining features.
+    """
     X_input = Input(input_shape)
     X = X_input
 
@@ -450,19 +473,21 @@ def twin_encoder_v2(
     X = BatchNormalization()(X)
     X = Activation("relu", name="fc_activation")(X)
 
-    # Task-specific branches
-    # Classification branch
-    cls_features = Dense(
-        256, activation="relu", kernel_regularizer=regularizers.l2(reg_fc)
-    )(X)
-    cls_features = Dropout(dropout_rate)(cls_features)
-    embeddings = Dense(256, activation=None, name="embeddings")(cls_features)
-
     # Redshift branch
     z = Dense(128, activation="relu", kernel_regularizer=regularizers.l2(reg_fc))(X)
     z = Dropout(0.2)(z)
     z = Dense(64, activation="relu", kernel_regularizer=regularizers.l2(reg_fc))(z)
     redshift = Dense(1, activation="linear", name="redshift")(z)
+
+    # Classification/embedding branch
+    cls_features = Dense(
+        256, activation="relu", kernel_regularizer=regularizers.l2(reg_fc)
+    )(X)
+    cls_features = Dropout(dropout_rate)(cls_features)
+    embeddings = Dense(256, activation=None)(cls_features)
+    embeddings = Lambda(lambda x: K.l2_normalize(x, axis=1), name="embeddings")(
+        embeddings
+    )
 
     model = Model(inputs=X_input, outputs=[embeddings, redshift])
     if verbose:

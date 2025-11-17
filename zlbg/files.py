@@ -505,7 +505,6 @@ class LBGIngestor:
         """
         if Y.shape[1] != len(self.spectra_types):
             raise ValueError("Y does not have the correct number of columns")
-        assert np.all(np.isin(types, self.spectra_types)), "types not in spectra_types"
         idx = [self.spectra_types.index(t) for t in types if t in self.spectra_types]
         return (Y[:, idx] == 1).any(axis=1)
 
@@ -526,8 +525,7 @@ class LBGIngestor:
         if Y.shape[1] != len(self.original_spectra_types):
             raise ValueError("Y does not have the correct number of columns")
 
-        n_samples = Y.shape[0]
-        Y_contracted = np.zeros((n_samples, 5), dtype=Y.dtype)
+        Y_contracted = np.zeros((Y.shape[0], 5), dtype=Y.dtype)
         label_map = {
             "UNKNOWN": 0,
             "ELG": 1,
@@ -615,7 +613,9 @@ class LBGIngestor:
         assert np.all(
             is_lbg | is_bad_or_unknown | is_contaminant
         ), "Some objects are neither LBG, bad/unknown, or contaminants!"
-
+        
+        print(f"Total objects: {len(tids)}, LBGs: {np.sum(is_lbg)}, bad/unknown: {np.sum(is_bad_or_unknown)}, contaminants: {np.sum(is_contaminant)}, no_train LBGs: {len(no_train_tids_lbgs)}")
+        print(len(is_lbg), len(tids), len(no_train_tids_lbgs))
         is_lbg_train = is_lbg & ~np.isin(tids, no_train_tids_lbgs)
 
         unique_contam_tids = np.unique(tids[is_contaminant])
