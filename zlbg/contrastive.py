@@ -47,10 +47,10 @@ class ContrastiveLearning:
         self.seed = seed
         self.rng = np.random.Generator(np.random.PCG64DXSM(seed))
 
-    def compute_loss(self, embeddings, labels, weight_matrix=None):
+    def compute_loss(self, embeddings, labels, mask_positives, weight_matrix=None):
         """Compute loss based on specified type"""
         if self.loss_type == "supcon":
-            return self.supcon_loss(embeddings, labels, weight_matrix=weight_matrix)
+            return self.supcon_loss(embeddings, labels, mask_positives, weight_matrix=weight_matrix)
         else:
             raise ValueError(f"Unknown loss type: {self.loss_type}")
 
@@ -99,17 +99,81 @@ class ContrastiveLearning:
 
         return tf.reduce_mean(loss)
 
-    def supcon_loss(self, embeddings, labels, weight_matrix=None):
+    def supcon_loss(self, embeddings, relationships):
+        """
+        SupCon loss using a relationships matrix with optional weights.
+        Args:
+            embeddings: [B, D] normalized embeddings
+            relationships: [B, B] matrix indicating pairwise relationship strengths (0=neg, 1=pos)
+        Returns:
+            Scalar loss.
+        """
+        batch_size = tf.shape(embeddings)[0]
+        embeddings = tf.math.l2_normalize(embeddings, axis=1)
+
+        sim_matrix = tf.matmul(embeddings, embeddings, transpose_b=True) / self.temperature
+
+        # mask self-similarity
+        self_mask = 1.0 - tf.eye(batch_size)
+        sim_matrix_no_self = sim_matrix * self_mask
+
+        exp_sim = tf.exp(sim_matrix_no_self)
+        denom = tf.reduce_sum(exp_sim, axis=1, keepdims=True) + 1e-9
+        log_prob = sim_matrix - tf.math.log(denom)  # [B, B]
+
+        # apply relationships as pairwise weights
+        weighted_log_prob = -log_prob * relationships
+
+        num_positives = tf.reduce_sum(relationships, axis=1)  # [B]
+        loss_per_sample = tf.reduce_sum(weighted_log_prob, axis=1) / (num_positives + 1e-9)
+
+        # average only over samples with positives
+        n_pos_mask = tf.cast(num_positives > 0, tf.float32)
+        loss = tf.reduce_sum(loss_per_sample * n_pos_mask) / tf.reduce_sum(n_pos_mask)
+
+        return loss
+
+    def compute_relationships(self, labels, z, delta_z, weight_matrix=None):
+        """
+        Compute relationships matrix for a batch.
+        Args:
+            labels: [B] integer labels
+            z: [B] redshift values
+            delta_z: [B] redshift difference threshold
+            weight_matrix: optional [C, C] matrix of pairwise class weights
+        Returns:
+            [B, B] relationships matrix
+        """
+        labels = tf.reshape(labels, [-1, 1])
+        base_rel = tf.cast(tf.equal(labels, tf.transpose(labels)), tf.float32)  # positives=1
+
+        if weight_matrix is not None:
+            anchor_labels = tf.squeeze(labels, axis=1)
+            positive_labels = tf.squeeze(tf.transpose(labels), axis=0)
+            anchor_weights = tf.gather(weight_matrix, anchor_labels)
+            pairwise_weights = tf.gather(anchor_weights, positive_labels, axis=1)
+            return base_rel * pairwise_weights  # combine positivity with weight
+    
+        if z is not None and delta_z is not None:
+            # compute |z_i - z_j| and mask out distant pairs
+            z = tf.reshape(z, [-1, 1])
+            dz = tf.abs(z - tf.transpose(z))
+            redshift_mask = tf.cast(dz <= delta_z, tf.float32)
+            base_rel *= redshift_mask  # downweight/ignore pairs too far apart in z
+
+        # mask self-similarity
+        self_mask = 1.0 - tf.eye(tf.shape(labels)[0])
+        relationships = base_rel * self_mask
+        return relationships
+
+    def supcon_loss_prev(self, embeddings, labels, weight_matrix):
         """
         Implements Equation (2) from Khosla et al. (2020): SupCon with averaging outside the log,
         optionally using a class-wise weight matrix [num_classes x num_classes] to control attraction strength.
 
         Args:
             embeddings: [batch_size, embedding_dim]
-            labels: [batch_size] int32
-            weight_matrix: [num_classes, num_classes] optional float32 matrix.
-                        weight_matrix[i, j] = weight for anchor of class i and positive of class j.
-                        is a float32 tensor.
+            relationships: [batch_size, batch_size] 0-1 array indicating weights (0 is pure negatives, 1 is positives)
         Returns:
             Scalar loss.
         """
@@ -150,7 +214,6 @@ class ContrastiveLearning:
 
         return loss
 
-
     def train(
         self,
         x,
@@ -160,23 +223,14 @@ class ContrastiveLearning:
         batch_size=128,
         learning_rate=0.001,
         weight_matrix=None,
+        delta_z=0.1,
         alpha=1.0,
         should_predict_redshift=["LBG", "LBGEA", "LAE"],
         warmup_epochs=10,
     ):
-        """
-        Train the contrastive learning model using SupCon + redshift regression.
-        Args:
-            x: [N_samples, ...] input spectra
-            y: [N_samples * N_labels] (one hot) or [N_samples] (int) array of class labels
-            z: [N_samples] redshift values
-            alpha: float, weight for redshift MSE loss
-            warmup_epochs: int, number of epochs for contrastive-only training
-        """
         x = x.astype(np.float32)
         y = y.astype(np.float32)
         z = z.astype(np.float32)
-    
         model = self.model
         optimizer = Adam(learning_rate=learning_rate)
         losses = []
@@ -196,19 +250,9 @@ class ContrastiveLearning:
 
         for epoch in range(epochs):
             print(f"\nEpoch {epoch+1}/{epochs}")
-
-            if epoch < warmup_epochs:
-                al = alpha * (epoch / warmup_epochs)
-            else:
-                al = alpha
-            
+            al = alpha * ((epoch + 1) / warmup_epochs) if epoch < warmup_epochs else alpha
             print(f"Alpha (redshift loss weight): {al:.4f}")
-            epoch_losses = {
-                "loss": [],
-                "supcon": [],
-                "z_loss": [],
-                "alpha": al,
-            }
+            epoch_losses = {"loss": [], "supcon": [], "z_loss": [], "alpha": al}
 
             indices = self.rng.permutation(n_samples)
             x_shuffle = x[indices]
@@ -227,40 +271,19 @@ class ContrastiveLearning:
                     with tf.GradientTape() as tape:
                         embeddings, redshift_pred = model(batch_x, training=True)
 
-                        loss_contrastive = self.compute_loss(
-                            embeddings, batch_y, weight_matrix=weight_matrix
-                        )
-                        if (
-                            should_predict_redshift is None
-                            or len(should_predict_redshift) == 0
-                        ):
-                            # relative MSE
-                            loss_redshift = tf.reduce_mean(
-                                tf.abs((redshift_pred - batch_z) / (batch_z + 0.01))
-                            )
+                        relationships = self.compute_relationships(batch_y, batch_z, delta_z, weight_matrix)
+                        loss_contrastive = self.supcon_loss(embeddings, relationships)
+
+                        if not should_predict_redshift:
+                            loss_redshift = MeanSquaredError()(batch_z, redshift_pred)
                         else:
-                            mask_indices = [
-                                spectra_types.index(s) for s in should_predict_redshift
-                            ]
-                            mask = tf.reduce_any(
-                                tf.equal(
-                                    tf.expand_dims(batch_y, axis=-1),
-                                    mask_indices,
-                                ),
-                                axis=-1,
+                            allowed = tf.constant(
+                                [spectra_types.index(s) for s in should_predict_redshift], dtype=tf.int32
                             )
-                            
-                            # Only compute loss on masked samples
-                            valid_z = tf.boolean_mask(batch_z, mask)
-                            valid_pred = tf.boolean_mask(redshift_pred, mask)
-                            
-                            loss_redshift = tf.cond(
-                                tf.size(valid_z) > 0,
-                                lambda: tf.reduce_mean(
-                                    tf.abs((valid_pred - valid_z) / (1 + valid_z))
-                                ),
-                                lambda: tf.constant(0.0)
-                            )
+                            mask = tf.reduce_any(tf.equal(batch_y[:, None], allowed[None, :]), axis=1)
+                            m_batch_z = tf.boolean_mask(batch_z, mask)
+                            m_pred_z = tf.boolean_mask(redshift_pred, mask)
+                            loss_redshift = MeanSquaredError()(m_batch_z, m_pred_z)
 
                         loss = loss_contrastive + al * loss_redshift
 
@@ -271,20 +294,18 @@ class ContrastiveLearning:
                     epoch_losses['supcon'].append(float(loss_contrastive))
                     epoch_losses['z_loss'].append(float(loss_redshift))
                     
-                    pbar.set_postfix(
-                        {
-                            "loss": f"{float(loss):.4f}",
-                            "supcon": f"{float(loss_contrastive):.4f}",
-                            "z_loss": f"{float(loss_redshift):.4f}",
-                        }
-                    )
+                    pbar.set_postfix({
+                        "loss": f"{float(loss):.4f}",
+                        "supcon": f"{float(loss_contrastive):.4f}",
+                        "z_loss": f"{float(loss_redshift):.4f}",
+                    })
                     pbar.update(1)
+
                 print(f"Epoch loss: {np.mean(epoch_losses['loss']):.4f}")
                 print(f"  SupCon loss: {np.mean(epoch_losses['supcon']):.4f}")
                 print(f"  Redshift loss: {np.mean(epoch_losses['z_loss']):.4f}")
 
-            avg_loss = np.mean(epoch_losses['loss'])
-            losses.append(avg_loss)
+            losses.append(np.mean(epoch_losses['loss']))
 
         return losses
 
@@ -474,9 +495,11 @@ def twin_encoder_v2(
     X = Activation("relu", name="fc_activation")(X)
 
     # Redshift branch
-    z = Dense(128, activation="relu", kernel_regularizer=regularizers.l2(reg_fc))(X)
+    z = Dense(512, activation="relu")(X)
     z = Dropout(0.2)(z)
-    z = Dense(64, activation="relu", kernel_regularizer=regularizers.l2(reg_fc))(z)
+    z = Dense(256, activation="relu")(z)
+    z = Dropout(0.2)(z)
+    z = Dense(128, activation="relu")(z)
     redshift = Dense(1, activation="linear", name="redshift")(z)
 
     # Classification/embedding branch
@@ -599,69 +622,3 @@ def create_pairs(
     )
 
     return X_all, Y_all
-
-
-"""
-    def train_contrastive_model(
-        self, x, pairs, pair_labels, epochs=10, batch_size=32, learning_rate=0.001, weight_matrix=None
-    ):
-        ### This function is closer to InfoNCE or NT-Xent loss where we consider pairs of samples
-        ### rather than the full batch as in SupCon loss.
-        model = self.model
-        x1 = x[pairs[:, 0]] 
-        x2 = x[pairs[:, 1]]
-
-        optimizer = Adam(learning_rate=learning_rate)
-        losses = []
-        n_samples = len(pair_labels)
-        n_batches = n_samples // batch_size
-
-        weight_matrix = tf.convert_to_tensor(weight_matrix, dtype=tf.float32) if weight_matrix is not None else None
-
-        for epoch in range(epochs):
-            print(f"\nEpoch {epoch+1}/{epochs}")
-            epoch_losses = []
-
-            indices = self.rng.permutation(n_samples)
-            x1_shuffle = x1[indices]
-            x2_shuffle = x2[indices]
-            labels_shuffle = pair_labels[indices]
-
-            with tqdm(total=n_batches, desc=f"Training") as pbar:
-                for i in range(n_batches):
-                    start_idx = i * batch_size
-                    end_idx = start_idx + batch_size
-
-                    batch_x1 = x1_shuffle[start_idx:end_idx]
-                    batch_x2 = x2_shuffle[start_idx:end_idx]
-                    batch_y = labels_shuffle[start_idx:end_idx]
-
-                    with tf.GradientTape() as tape:
-                        z1 = model(batch_x1, training=True)  # encoded spectra
-                        z2 = model(batch_x2, training=True)  # encoded spectra
-
-                        embeddings = tf.concat([z1, z2], axis=0)
-
-                        batch_size_actual = tf.shape(z1)[0]
-                        labels_z1 = tf.range(batch_size_actual)
-                        labels_z2 = tf.where(
-                            tf.cast(batch_y, tf.bool),
-                            labels_z1,
-                            labels_z1 + batch_size_actual,
-                        )
-                        combined_labels = tf.concat([labels_z1, labels_z2], axis=0)
-
-                        loss = self.compute_loss(embeddings, combined_labels, weight_matrix=weight_matrix)
-
-                    gradients = tape.gradient(loss, model.trainable_variables)
-                    optimizer.apply_gradients(zip(gradients, model.trainable_variables))
-
-                    epoch_losses.append(float(loss))
-                    pbar.set_postfix({"loss": f"{float(loss):.4f}"})
-                    pbar.update(1)
-
-            avg_loss = np.mean(epoch_losses)
-            losses.append(avg_loss)
-
-        return losses
-"""
