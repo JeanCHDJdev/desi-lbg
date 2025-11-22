@@ -10,10 +10,14 @@ import pandas as pd
 from sklearn.metrics import confusion_matrix
 from sklearn.metrics.pairwise import cosine_similarity
 from scipy.special import softmax
+from sklearn.neighbors import KernelDensity
+from sklearn.preprocessing import normalize
+
 
 def unique_labels(y):
     """Get sorted unique labels from an array"""
     return np.array(sorted(list(set(y))))
+
 
 def predict_from_similarity(sim_matrix, y_train, statistic="mean"):
     """
@@ -25,6 +29,7 @@ def predict_from_similarity(sim_matrix, y_train, statistic="mean"):
         Similarity matrix of shape (n_test_samples, n_train_samples).
     y_train : np.ndarray
         Training labels of shape (n_train_samples,).
+        that the similarity matrix was computed against.
     statistic : str, optional
         Statistic to summarize similarities per class.
         Options: "mean", "median", or "argmax". Default is "mean".
@@ -104,9 +109,7 @@ def get_class_confidences(sim_matrix, y_train, temperature=1.0, statistic="media
     return confidences / np.max(confidences, axis=1, keepdims=True)
 
 
-def display_predictions(
-    confidences, y_test, spec_labels, n_samples=10
-):
+def display_predictions(confidences, y_test, spec_labels, n_samples=10):
     """Display predictions with confidence for each class"""
 
     results = []
