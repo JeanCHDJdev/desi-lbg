@@ -909,13 +909,13 @@ class LBGIngestor:
             std = np.ma.std(clipped, axis=1, keepdims=True)
             normalized = (flux - median.data) / std.data
         else:
-            mean = np.mean(flux, axis=1, keepdims=True)
+            median = np.median(flux, axis=1, keepdims=True)
             std = np.std(flux, axis=1, keepdims=True)
 
             assert np.all(
                 std > 0
             ), "Standard deviation is zero for at least one spectrum."
-            normalized = (flux - mean) / std
+            normalized = (flux - median) / std
 
         if is_1d:
             return normalized.squeeze()
@@ -1101,26 +1101,6 @@ class LBGIngestor:
             tids_lbg_final = tids_lbg_final[shuffler]
 
         return X_lbg_final, Y_lbg_final, z_lbg_final, tids_lbg_final, is_augmented_final
-
-    def _rescale_and_noise(self, flux_orig, wave_orig, index_max, wavelength_window):
-        """
-        Compute the mean flux and noise in a given wavelength window.
-        """
-        window_start = self.l_min + index_max * wavelength_window
-        window_end = self.l_min + (index_max + 1) * wavelength_window
-        indexes = np.where((wave_orig >= window_start) & (wave_orig < window_end))[0]
-
-        if len(indexes) == 0:
-            raise ValueError("No data in the window to compute mean flux and noise")
-
-        flux_in_window = flux_orig[indexes]
-        flux_pos = flux_in_window[flux_in_window > 0]
-        if not np.any(flux_in_window > 0):
-            raise ValueError("No positive flux in window")
-
-        mean_flux = np.mean(flux_pos)
-        flux_std = np.std(flux_in_window)
-        return mean_flux, flux_std, (window_start, window_end)
 
     def _resample_flux(self, all_wave, all_flux, target_wave):
         """

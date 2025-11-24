@@ -57,6 +57,7 @@ def plot_pca_comparison(
     augmented_coeffs=None,
     z_train_ori_lbg=None,
     z_train_lbg=None,
+    n_augs=1,
 ):
     plt.figure(2, figsize=(6, 3.8))
     scatter1 = plt.scatter(
@@ -75,7 +76,7 @@ def plot_pca_comparison(
     scatter2 = plt.scatter(
         augmented_coeffs[:, coeffs[0]],
         augmented_coeffs[:, coeffs[1]],
-        c=z_train_lbg[1::2],
+        c=z_train_lbg[1::n_augs],
         cmap="plasma",
         alpha=0.6,
         s=10,
