@@ -11,6 +11,19 @@ from astropy.io import fits
 def plot_templates(
     template_file="/global/cfs/cdirs/desi/users/cmv/lbglae/RRTemplates/lbgV33sp-templates/rrtemplate-lbgV33sp.fits",
 ):
+    """
+    Plot LBG templates from a FITS file.
+    Parameters:
+    -----------
+    template_file : str
+        Path to the FITS file containing LBG templates.
+    Returns:
+    --------
+    templates : ndarray
+        Array of LBG templates.
+    lamb_rf : ndarray
+        Rest-frame wavelengths corresponding to the templates.
+    """
     hdu_list = fits.open(template_file)
     fig_1 = plt.figure(1, figsize=(8, 3.6))
 
@@ -59,6 +72,23 @@ def plot_pca_comparison(
     z_train_lbg=None,
     n_augs=1,
 ):
+    """
+    Plot PCA comparison between original and augmented spectra.
+    Parameters:
+    -----------
+    coeffs : tuple
+        Indices of the PCA components to plot.
+    original_coeffs : ndarray
+        PCA coefficients of the original spectra.
+    augmented_coeffs : ndarray
+        PCA coefficients of the augmented spectra.
+    z_train_ori_lbg : ndarray
+        Redshifts of the original LBG training spectra.
+    z_train_lbg : ndarray
+        Redshifts of the augmented LBG training spectra.
+    n_augs : int
+        Number of augmentations per original spectrum.
+    """
     plt.figure(2, figsize=(6, 3.8))
     scatter1 = plt.scatter(
         original_coeffs[:, coeffs[0]],
@@ -99,6 +129,15 @@ def plot_pca_comparison(
 
 
 def plot_pca_eigenvalues(lbg_ingestor, pca):
+    """
+    Plot PCA components.
+    Parameters:
+    -----------
+    lbg_ingestor : LBGIngestor object
+        Ingestor containing LBG spectra.
+    pca : PCA object
+        Fitted PCA object.
+    """
     plt.figure(3, figsize=(10, 4.5))
     n_c = 5
     colors = plt.get_cmap("plasma")(np.linspace(0, 1, n_c))
@@ -123,3 +162,34 @@ def plot_pca_eigenvalues(lbg_ingestor, pca):
     plt.title("PCA components")
     plt.xlabel("Wavelength [A]")
     plt.ylabel("Flux [arbitrary units]")
+
+def get_label(network, statistic, width=0.1):
+    """
+    Generate LaTeX labels for network performance statistics.
+    
+    Parameters:
+    -----------
+    network : str
+        Network name ('cnn' or 'zCon')
+    statistic : str
+        Statistic type ('efficiency', 'purity', or 'outlier_rate')
+    width : float
+        Redshift tolerance for outlier rate (default: 0.1)
+    
+    Returns:
+    --------
+    str : LaTeX formatted label
+    """
+    net = network
+    if network.lower() == 'cnn':
+        net = 'CNN'
+    if network.lower() == 'zcon':
+        net = 'Zcon'
+    
+    labels = {
+        'efficiency': rf'$\epsilon_{{\rm {net}}}=\frac{{N^{{\rm LBG}}_{{\rm {net}}}}}{{N^{{\rm LBG}}_{{\rm VI}}}}$',
+        'purity': rf'$\pi_{{\rm {net}}}=\frac{{N^{{\rm LBG}}_{{\rm {net}}}}}{{N_{{\rm {net}}}}}$',
+        'outlier_rate': rf'$\eta_{{\rm {net}}}=\frac{{N^{{\rm LBG}}_{{|\Delta z|>{width}}}}}{{N^{{\rm LBG}}_{{\rm {net}}}}}$'
+    }
+    
+    return labels.get(statistic, '')

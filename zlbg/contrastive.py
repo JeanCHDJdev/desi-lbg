@@ -2,6 +2,7 @@ import tensorflow as tf
 import numpy as np
 import fitsio
 import zlbg.files as zfile
+import yaml
 
 from collections import defaultdict
 from itertools import combinations
@@ -29,6 +30,13 @@ from tensorflow.keras.losses import Huber
 
 from tensorflow.keras.callbacks import EarlyStopping, ReduceLROnPlateau
 
+from quasarnet.models import QuasarNET, custom_loss
+from quasarnet.io_lbg import (
+    read_tiles_desi,
+    objective,
+)
+from quasarnet.utils_lbg import process_preds
+
 
 class ContrastiveLearning:
     def __init__(
@@ -36,8 +44,7 @@ class ContrastiveLearning:
         model,
         ingestor: zfile.LBGIngestor,
         temperature=0.1,
-        loss_type="supcon",
-        seed=42,
+        seed=123,
     ):
 
         assert model is not None, "A model must be provided"
@@ -46,18 +53,9 @@ class ContrastiveLearning:
             ingestor  # this is mostly for type references and mapping labels
         )
         self.temperature = temperature
-        self.loss_type = loss_type
         self.seed = seed
         self.rng = np.random.Generator(np.random.PCG64DXSM(seed))
-
-    def compute_loss(self, embeddings, labels, mask_positives, weight_matrix=None):
-        """Compute loss based on specified type"""
-        if self.loss_type == "supcon":
-            return self.supcon_loss(
-                embeddings, labels, mask_positives, weight_matrix=weight_matrix
-            )
-        else:
-            raise ValueError(f"Unknown loss type: {self.loss_type}")
+        self.wave = self.ingestor.wave
 
     def cosine_similarity(self, z1, z2):
         """
@@ -149,54 +147,6 @@ class ContrastiveLearning:
         relationships = base_rel * self_mask
         return relationships
 
-    def supcon_loss_prev(self, embeddings, labels, weight_matrix):
-        """
-        Implements Equation (2) from Khosla et al. (2020): SupCon with averaging outside the log,
-        optionally using a class-wise weight matrix [num_classes x num_classes] to control attraction strength.
-
-        Args:
-            embeddings: [batch_size, embedding_dim]
-            relationships: [batch_size, batch_size] 0-1 array indicating weights (0 is pure negatives, 1 is positives)
-        Returns:
-            Scalar loss.
-        """
-        batch_size = tf.shape(embeddings)[0]
-        embeddings = tf.math.l2_normalize(embeddings, axis=1)
-
-        sim_matrix = (
-            tf.matmul(embeddings, embeddings, transpose_b=True) / self.temperature
-        )
-        self_mask = 1.0 - tf.eye(batch_size)
-        sim_matrix_no_self = sim_matrix * self_mask
-
-        # positive pair mask
-        labels = tf.reshape(labels, [-1, 1])  # [B, 1]
-        mask_pos = tf.cast(tf.equal(labels, tf.transpose(labels)), tf.float32)
-        mask_pos = mask_pos * self_mask  # [B, B]
-
-        exp_sim = tf.exp(sim_matrix_no_self)
-        denom = tf.reduce_sum(exp_sim, axis=1, keepdims=True) + 1e-9  # [B, 1]
-        log_prob = sim_matrix - tf.math.log(denom)  # [B, B]
-
-        if weight_matrix is not None:  # [C, C]
-            anchor_labels = tf.squeeze(labels, axis=1)  # [B]
-            positive_labels = tf.squeeze(tf.transpose(labels), axis=0)  # [B]
-
-            anchor_weights = tf.gather(weight_matrix, anchor_labels)  # [B, C]
-            pairwise_weights = tf.gather(anchor_weights, positive_labels, axis=1)
-        else:
-            pairwise_weights = tf.ones_like(log_prob)
-
-        loss_matrix = -log_prob * mask_pos * pairwise_weights  # [B, B]
-        num_positives = tf.reduce_sum(mask_pos, axis=1)  # [B]
-        loss_per_sample = tf.reduce_sum(loss_matrix, axis=1) / (num_positives + 1e-9)
-
-        # Average only over samples with positives
-        n_pos_mask = tf.cast(num_positives > 0, tf.float32)
-        loss = tf.reduce_sum(loss_per_sample * n_pos_mask) / tf.reduce_sum(n_pos_mask)
-
-        return loss
-
     def train(
         self,
         x,
@@ -206,15 +156,16 @@ class ContrastiveLearning:
         y_val=None,
         z_val=None,
         epochs=10,
-        batch_size=128,
-        learning_rate=0.001,
+        batch_size=256,
+        learning_rate=1e-3,
         weight_matrix=None,
         delta_z=0.1,
-        sigma_z=0.05,
+        sigma_z=0.03,
         alpha=1.0,
         should_predict_redshift=["LBG", "LBGEA", "LAE"],
         warmup_epochs=10,
         early_stopping_patience=5,
+        verbose=True,
     ):
         """
         Trains the model using contrastive learning with redshift predictions.
@@ -235,8 +186,10 @@ class ContrastiveLearning:
             should_predict_redshift: List of classes to predict redshifts for (default is all).
             warmup_epochs: Number of epochs to warm up the alpha parameter (default is 10).
             early_stopping_patience: Patience for early stopping (default is 5).
+            verbose: Whether to print training progress (default is True).
         Returns:
-            losses: List of loss values per epoch (dictionary with keys 'loss', 'supcon', 'z_loss', 'val_loss').
+            losses: List of loss values per epoch
+            (dictionary with keys 'loss', 'supcon', 'z_loss', 'val_loss', 'val_supcon', 'val_z_loss').
         """
         x = x.astype(np.float32)
         y = y.astype(np.float32)
@@ -252,7 +205,14 @@ class ContrastiveLearning:
 
         model = self.model
         optimizer = Adam(learning_rate=learning_rate)
-        losses = []
+        losses = {
+            "train_loss": [],
+            "train_supcon": [],
+            "train_z_loss": [],
+            "val_loss": [],
+            "val_supcon": [],
+            "val_z_loss": [],
+        }
 
         best_val_loss = np.inf
         patience_counter = 0
@@ -274,7 +234,14 @@ class ContrastiveLearning:
                 if epoch < warmup_epochs
                 else alpha
             )
-            epoch_losses = {"loss": [], "supcon": [], "z_loss": [], "alpha": al, "val_loss": []}
+            epoch_losses = {
+                "train_loss": [],
+                "train_supcon": [],
+                "train_z_loss": [],
+                "val_loss": [],
+                "val_supcon": [],
+                "val_z_loss": [],
+            }
 
             indices = self.rng.permutation(n_samples)
             x_shuffle = x[indices]
@@ -325,22 +292,18 @@ class ContrastiveLearning:
                     gradients = tape.gradient(loss, model.trainable_variables)
                     optimizer.apply_gradients(zip(gradients, model.trainable_variables))
 
-                    epoch_losses["loss"].append(float(loss))
-                    epoch_losses["supcon"].append(float(loss_contrastive))
-                    epoch_losses["z_loss"].append(float(loss_redshift))
+                    epoch_losses["train_loss"].append(float(loss))
+                    epoch_losses["train_supcon"].append(float(loss_contrastive))
+                    epoch_losses["train_z_loss"].append(float(loss_redshift))
 
                     pbar.set_postfix(
                         {
-                            "loss": f"{float(loss):.4f}",
-                            "supcon": f"{float(loss_contrastive):.4f}",
-                            "z_loss": f"{float(loss_redshift):.4f}",
+                            "train_loss": f"{float(loss):.4f}",
+                            "train_supcon": f"{float(loss_contrastive):.4f}",
+                            "train_z_loss": f"{float(loss_redshift):.4f}",
                         }
                     )
                     pbar.update(1)
-
-                print(f"Epoch loss: {np.mean(epoch_losses['loss']):.4f}, " + f"Alpha: {al:.4f}")
-                print(f"  SupCon loss: {np.mean(epoch_losses['supcon']):.4f}")
-                print(f"  Redshift loss: {np.mean(epoch_losses['z_loss']):.4f}")
 
             if x_val is not None:
                 kwargs = {
@@ -348,13 +311,11 @@ class ContrastiveLearning:
                     "sigma_z": sigma_z,
                     "weight_matrix": weight_matrix,
                     "should_predict_redshift": should_predict_redshift,
+                    "batch_size": batch_size,
                 }
                 val_loss, val_supcon, val_z = self.compute_validation_loss(
                     x_val, y_val, z_val, al, kwargs
                 )
-                print(f"Validation loss: {val_loss:.4f}")
-                print(f"  Val SupCon: {val_supcon:.4f}")
-                print(f"  Val Redshift: {val_z:.4f}\n")
 
                 if val_loss < best_val_loss:
                     best_val_loss = val_loss
@@ -368,45 +329,101 @@ class ContrastiveLearning:
                         )
                         break
                 epoch_losses["val_loss"].append(float(val_loss))
+                epoch_losses["val_supcon"].append(float(val_supcon))
+                epoch_losses["val_z_loss"].append(float(val_z))
 
-            losses.append(epoch_losses)
+            for key in losses.keys():
+                if isinstance(epoch_losses[key], list) and len(epoch_losses[key]) > 0:
+                    mloss = np.mean(epoch_losses[key])
+                    losses[key].append(mloss)
+                elif not isinstance(epoch_losses[key], list):
+                    mloss = epoch_losses[key]
+                    losses[key].append(mloss)
+                if verbose:
+                    print(f"Epoch {epoch+1} {key}: {mloss:.4f}")
+
         return losses
 
-
-    def compute_validation_loss(self, x_val, y_val, z_val, al, kwargs):
-        embeddings, redshift_pred = self.model(x_val, training=False)
-        y_val = tf.cast(y_val, tf.int32)
-
+    def compute_validation_loss(self, x_val, y_val, z_val, al, kwargs, batch_size=256):
+        """
+        Compute validation loss over batches to avoid memory issues with large validation sets.
+        
+        Args:
+            x_val: Validation input features
+            y_val: Validation labels
+            z_val: Validation redshifts
+            al: Alpha parameter for loss weighting
+            kwargs: Dictionary containing delta_z, sigma_z, weight_matrix, should_predict_redshift
+            batch_size: Batch size for validation (default: 256)
+        
+        Returns:
+            Tuple of (total_loss, supcon_loss, redshift_loss) averaged over all batches
+        """
         delta_z = kwargs.get("delta_z", 0.1)
         sigma_z = kwargs.get("sigma_z", 0.05)
         weight_matrix = kwargs.get("weight_matrix", None)
         should_predict_redshift = kwargs.get("should_predict_redshift", None)
+        
+        n_samples = len(x_val)
+        n_batches = (n_samples + batch_size - 1) // batch_size  # ceil division
+        
+        val_losses = []
+        val_supcon_losses = []
+        val_redshift_losses = []
+        
+        with tqdm(total=n_batches, desc="Validation") as pbar:
+            for i in range(n_batches):
+                start_idx = i * batch_size
+                end_idx = min((i + 1) * batch_size, n_samples)
+                
+                batch_x = x_val[start_idx:end_idx]
+                batch_y = y_val[start_idx:end_idx]
+                batch_z = z_val[start_idx:end_idx]
+                
+                embeddings, redshift_pred = self.model(batch_x, training=False)
+                batch_y = tf.cast(batch_y, tf.int32)
+                
+                relationships = self.compute_relationships(
+                    labels=batch_y,
+                    z=batch_z,
+                    delta_z=delta_z,
+                    sigma_z=sigma_z,
+                    weight_matrix=weight_matrix,
+                )
+                val_supcon = self.supcon_loss(embeddings, relationships)
+                
+                if should_predict_redshift is None:
+                    val_redshift = Huber(delta=delta_z)(batch_z, redshift_pred)
+                else:
+                    allowed = tf.constant(
+                        [self.ingestor.spectra_types.index(s) for s in should_predict_redshift],
+                        dtype=tf.int32,
+                    )
+                    mask = tf.reduce_any(tf.equal(batch_y[:, None], allowed[None, :]), axis=1)
+                    m_batch_z = tf.boolean_mask(batch_z, mask)
+                    m_pred_z = tf.boolean_mask(redshift_pred, mask)
+                    val_redshift = Huber(delta=delta_z)(m_batch_z, m_pred_z)
+                
+                val_loss = (1 - al) * val_supcon + al * val_redshift
+                
+                val_losses.append(float(val_loss))
+                val_supcon_losses.append(float(val_supcon))
+                val_redshift_losses.append(float(val_redshift))
+                
+                pbar.set_postfix(
+                    {
+                        "val_loss": f"{float(val_loss):.4f}",
+                        "val_supcon": f"{float(val_supcon):.4f}",
+                        "val_z_loss": f"{float(val_redshift):.4f}",
+                    }
+                )
+                pbar.update(1)
 
-        relationships = self.compute_relationships(
-            labels=y_val,
-            z=z_val,
-            delta_z=delta_z,
-            sigma_z=sigma_z,
-            weight_matrix=weight_matrix,
+        return (
+            np.mean(val_losses),
+            np.mean(val_supcon_losses),
+            np.mean(val_redshift_losses)
         )
-        val_supcon = self.supcon_loss(embeddings, relationships)
-
-        if should_predict_redshift is None:
-            val_redshift = Huber(delta=delta_z)(z_val, redshift_pred)
-        else:
-            allowed = tf.constant(
-                [
-                    self.ingestor.spectra_types.index(s)
-                    for s in should_predict_redshift
-                ],
-                dtype=tf.int32,
-            )
-            mask = tf.reduce_any(tf.equal(y_val[:, None], allowed[None, :]), axis=1)
-            val_redshift = Huber(delta=delta_z)(
-                tf.boolean_mask(z_val, mask), tf.boolean_mask(redshift_pred, mask)
-            )
-
-        return (1 - al) * val_supcon + al * val_redshift, val_supcon, val_redshift
 
     def create_augmented_data(self, spectras, tids, n_augment=1):
         """
@@ -518,8 +535,29 @@ class ContrastiveLearning:
 
         return aug_spectra, aug_tids, pairs, pair_labels
 
+    ## factory method to regenerate a contrastive model based on the saved config
+    @staticmethod
+    def from_config(config, model):
+        #read yaml
+        with open(config, "r") as f:
+            config = yaml.safe_load(f)
+        
+        ingestor = zfile.LBGIngestor(
+            l_min=config['ingestor']['l_min'],
+            l_max=config['ingestor']['l_max'],
+            dl=config['ingestor']['dl'],
+            classification=config['ingestor']['classification'],
+            random_state=config['ingestor']['random_state'],
+        )
+        return ContrastiveLearning(
+            model=model,
+            ingestor=ingestor,
+            temperature=config.get("temperature", 0.1),
+            seed=config.get("seed", 123),
+        )
 
-def twin_encoder(input_shape, reg_conv=0.0, reg_fc=0, verbose=False) -> Model:
+
+def twin_encoder(input_shape, reg_conv=2e-4, verbose=False) -> Model:
     """
     Encoder model for contrastive learning with separate regularized branch for redshift.
     """
@@ -546,36 +584,24 @@ def twin_encoder(input_shape, reg_conv=0.0, reg_fc=0, verbose=False) -> Model:
     X = Flatten()(X)
     X = Dense(nfilters_max, activation="linear", name="fc_common")(X)
     X = BatchNormalization()(X)
-    X = Activation("relu", name="fc_activation")(X)
-    X = Dropout(0.4)(X)
+    X = Activation("gelu", name="fc_activation")(X)
 
-    X_shared = X  # Used by both branches
+    h = Dense(256, activation=None, name="proj_fc1")(X)
+    h = BatchNormalization()(h)
+    h = Activation("gelu")(h)
 
-    # ---- Contrastive Embedding Head (improved) ----
-    h = Dense(512, activation="relu", name="proj_fc1")(X_shared)
-    embeddings = Dense(256, activation=None, name="proj_fc2")(h)
+    embeddings = Dense(128, activation=None, name="proj_fc3")(h)
     embeddings = Lambda(lambda x: K.l2_normalize(x, axis=1), name="embeddings")(embeddings)
 
-    # ---- Redshift Regression Head (improved) ----
-    X_redshift = Dense(
-        128,
-        activation="gelu",        # smoother than ReLU
-        kernel_regularizer=regularizers.l2(1e-4),
-        name="redshift_dense1",
-    )(X_shared)
-
-    X_redshift = Dropout(0.3)(X_redshift)
-
-    X_redshift = Dense(
+    redshift = Dense(
         64,
         activation="gelu",
         kernel_regularizer=regularizers.l2(1e-4),
         name="redshift_dense2",
-    )(X_redshift)
+    )(X)
 
-    X_redshift = Dropout(0.3)(X_redshift)
-
-    redshift = Dense(1, activation="linear", name="redshift")(X_redshift)
+    redshift = Dropout(0.3)(redshift)
+    redshift = Dense(1, activation="linear", name="redshift")(redshift)
 
     model = Model(inputs=X_input, outputs=[embeddings, redshift], name="Encoder")
 
@@ -584,89 +610,66 @@ def twin_encoder(input_shape, reg_conv=0.0, reg_fc=0, verbose=False) -> Model:
 
     return model
 
+    outputs = []
+    X_box = []
+    for i in range(nlines):
+        X_box_aux = Dense(boxes, activation='sigmoid', 
+                name='fc_box_{}'.format(i), 
+                kernel_initializer=glorot_uniform())(X)
+        X_offset_aux = Dense(boxes, activation='sigmoid',
+        #X_offset_aux = Dense(boxes, activation='linear',
+                name='fc_offset_{}'.format(i), 
+                kernel_initializer=glorot_uniform())(X)
+        ## rescale the offsets to output between -0.1 and 1.1
+        X_offset_aux = Lambda(lambda x:-0.1+1.2*x)(X_offset_aux)
+        X_box_aux = concatenate([X_box_aux, X_offset_aux], 
+                name="conc_box_{}".format(i))
+        X_box.append(X_box_aux)
+    
+    for b in X_box:
+        outputs.append(b)
 
-def get_callbacks(patience=15, min_delta=0.0001):
+    model = Model(inputs=X_input, outputs=outputs, name='QuasarNET')
+
+def qnet_loss(y_true, y_pred):
     """
-    Returns callbacks for training with early stopping and learning rate reduction.
-
-    Args:
-        patience: Number of epochs to wait before stopping if no improvement
-        min_delta: Minimum change to qualify as improvement
+    Adapted from QuasarNET
     """
-    callbacks = [
-        # Early stopping on validation redshift loss
-        EarlyStopping(
-            monitor="val_redshift_loss",
-            patience=patience,
-            restore_best_weights=True,
-            verbose=1,
-            min_delta=min_delta,
-        ),
-        # Reduce learning rate when validation loss plateaus
-        ReduceLROnPlateau(
-            monitor="val_redshift_loss",
-            factor=0.5,
-            patience=patience // 2,
-            min_lr=1e-7,
-            verbose=1,
-        ),
-    ]
-    return callbacks
 
+    assert y_pred.shape[1] % 2 == 0
 
-def twin_encoder_v2(
-    input_shape, reg_conv=1e-3, reg_fc=5e-3, dropout_rate=0.2, verbose=False
-) -> Model:
-    """
-    Encoder model with separate branches for embeddings and redshift.
-    Redshift branch splits BEFORE embedding normalization to avoid constraining features.
-    """
-    X_input = Input(input_shape)
-    X = X_input
+    nboxes = y_pred.get_shape().as_list()[1] // 2
 
-    nlayers = 4
-    nfilters_max = 100
-    filter_size = 10
-    strides = 2
-    for stage in range(nlayers):
-        X = Conv1D(
-            nfilters_max,
-            filter_size,
-            strides=strides,
-            name=f"conv_{stage+1}",
-            kernel_initializer=glorot_uniform(),
-            kernel_regularizer=regularizers.l2(reg_conv),
-        )(X)
-        X = BatchNormalization(axis=-1)(X)
-        X = Activation("relu")(X)
-
-    X = Flatten()(X)
-    X = Dense(nfilters_max, activation="linear", name="fc_common")(X)
-    X = BatchNormalization()(X)
-    X = Activation("relu", name="fc_activation")(X)
-
-    # Redshift branch
-    z = Dense(256, activation="relu")(X)
-    z = Dropout(0.4)(z)
-    z = Dense(128, activation="relu")(z)
-    z = Dense(1, activation="linear", name="redshift")(z)
-    redshift = Lambda(lambda x: x * 1.0 + 0.0, name="redshift_calib")(z)
-
-    # Classification/embedding branch
-    cls_features = Dense(
-        256, activation="relu", kernel_regularizer=regularizers.l2(reg_fc)
-    )(X)
-    cls_features = Dropout(dropout_rate)(cls_features)
-    embeddings = Dense(256, activation=None)(cls_features)
-    embeddings = Lambda(lambda x: K.l2_normalize(x, axis=1), name="embeddings")(
-        embeddings
+    N1 = tf.math.reduce_sum(y_true[..., 0:nboxes], axis=1) + K.epsilon()
+    N2 = tf.math.reduce_sum((1 - y_true[..., 0:nboxes]), axis=1) + K.epsilon()
+    loss_class = (
+        -tf.math.reduce_sum(
+            y_true[..., 0:nboxes]
+            * tf.math.log(K.clip(y_pred[..., 0:nboxes], K.epsilon(), 1 - K.epsilon())),
+            axis=1,
+        )
+        / N1
+    )
+    loss_class -= (
+        tf.math.reduce_sum(
+            (1 - y_true[..., 0:nboxes])
+            * tf.math.log(
+                K.clip(1 - y_pred[..., 0:nboxes], K.epsilon(), 1 - K.epsilon())
+            ),
+            axis=1,
+        )
+        / N2
     )
 
-    model = Model(inputs=X_input, outputs=[embeddings, redshift])
-    if verbose:
-        model.summary()
+    offset_true = y_true[..., nboxes:]
 
-    return model
+    offset_pred = y_pred[..., nboxes:]
+    doffset = tf.math.subtract(offset_true, offset_pred)
+    loss_offset = (
+        tf.math.reduce_sum(y_true[..., 0:nboxes] * tf.math.square(doffset), axis=1) / N1
+    )
+
+    return tf.math.add(loss_class, loss_offset)
 
 
 def similarity(model, x1, x2):
@@ -675,3 +678,168 @@ def similarity(model, x1, x2):
     z1_norm = tf.nn.l2_normalize(z1, axis=1)
     z2_norm = tf.nn.l2_normalize(z2, axis=1)
     return tf.reduce_sum(z1_norm * z2_norm, axis=1)
+
+"""
+    def train_lines(
+        self,
+        x,
+        y,
+        z,
+        x_val=None,
+        y_val=None,
+        z_val=None,
+        epochs=10,
+        batch_size=128,
+        learning_rate=0.001,
+        weight_matrix=None,
+        delta_z=0.1,
+        sigma_z=0.05,
+        alpha=0.98,
+        should_predict_redshift=["LBG", "LBGEA", "LAE"],
+        warmup_epochs=10,
+        early_stopping_patience=5,
+    ):
+        # convert inputs to float32
+        x = x.astype(np.float32)
+        y = y.astype(np.float32)
+        z = z.astype(np.float32)
+        if len(y.shape) > 1:
+            y = tf.argmax(y, axis=1)
+        if x_val is not None:
+            x_val = x_val.astype(np.float32)
+            y_val = y_val.astype(np.float32)
+            z_val = z_val.astype(np.float32)
+            if len(y_val.shape) > 1:
+                y_val = tf.argmax(y_val, axis=1)
+
+        model = self.model
+        optimizer = Adam(learning_rate=learning_rate)
+        losses = []
+
+        best_val_loss = np.inf
+        patience_counter = 0
+
+        n_samples = len(x)
+        n_batches = n_samples // batch_size
+        spectra_types = self.ingestor.spectra_types
+
+        weight_matrix = (
+            tf.convert_to_tensor(weight_matrix, dtype=tf.float32)
+            if weight_matrix is not None
+            else None
+        )
+
+        for epoch in range(epochs):
+            print(f"\nEpoch {epoch+1}/{epochs}")
+            al = (
+                alpha * ((epoch + 1) / warmup_epochs)
+                if epoch < warmup_epochs
+                else alpha
+            )
+            epoch_losses = {
+                "loss": [],
+                "supcon": [],
+                "z_loss": [],
+                "alpha": al,
+                "val_loss": [],
+            }
+
+            indices = self.rng.permutation(n_samples)
+            x_shuffle = x[indices]
+            y_shuffle = y.numpy()[indices]
+            z_shuffle = z[indices]
+
+            with tqdm(total=n_batches, desc="Training") as pbar:
+                for i in range(n_batches):
+                    start_idx = i * batch_size
+                    end_idx = (i + 1) * batch_size
+
+                    batch_x = x_shuffle[start_idx:end_idx]
+                    batch_y = y_shuffle[start_idx:end_idx]
+                    batch_z = z_shuffle[start_idx:end_idx]
+
+                    with tf.GradientTape() as tape:
+                        embeddings, redshift_pred = model(batch_x, training=True)
+                        batch_y = tf.cast(batch_y, tf.int32)
+
+                        relationships = self.compute_relationships(
+                            labels=batch_y,
+                            z=batch_z,
+                            delta_z=delta_z,
+                            sigma_z=sigma_z,
+                            weight_matrix=weight_matrix,
+                        )
+                        loss_contrastive = self.supcon_loss(embeddings, relationships)
+
+                        if not should_predict_redshift:
+                            loss_redshift = Huber(delta=delta_z)(batch_z, redshift_pred)
+                        else:
+                            allowed = tf.constant(
+                                [
+                                    spectra_types.index(s)
+                                    for s in should_predict_redshift
+                                ],
+                                dtype=tf.int32,
+                            )
+                            mask = tf.reduce_any(
+                                tf.equal(batch_y[:, None], allowed[None, :]), axis=1
+                            )
+                            m_batch_z = tf.boolean_mask(batch_z, mask)
+                            m_pred_z = tf.boolean_mask(redshift_pred, mask)
+                            loss_redshift = Huber(delta=delta_z)(m_batch_z, m_pred_z)
+
+                        loss = (1 - al) * loss_contrastive + al * loss_redshift
+
+                    gradients = tape.gradient(loss, model.trainable_variables)
+                    optimizer.apply_gradients(zip(gradients, model.trainable_variables))
+
+                    epoch_losses["loss"].append(float(loss))
+                    epoch_losses["supcon"].append(float(loss_contrastive))
+                    epoch_losses["z_loss"].append(float(loss_redshift))
+
+                    pbar.set_postfix(
+                        {
+                            "loss": f"{float(loss):.4f}",
+                            "supcon": f"{float(loss_contrastive):.4f}",
+                            "z_loss": f"{float(loss_redshift):.4f}",
+                        }
+                    )
+                    pbar.update(1)
+
+                print(
+                    f"Epoch loss: {np.mean(epoch_losses['loss']):.4f}, "
+                    + f"Alpha: {al:.4f}"
+                )
+                print(f"  SupCon loss: {np.mean(epoch_losses['supcon']):.4f}")
+                print(f"  Redshift loss: {np.mean(epoch_losses['z_loss']):.4f}")
+
+            if x_val is not None:
+                kwargs = {
+                    "delta_z": delta_z,
+                    "sigma_z": sigma_z,
+                    "weight_matrix": weight_matrix,
+                    "should_predict_redshift": should_predict_redshift,
+                }
+                val_loss, val_supcon, val_z = self.compute_validation_loss(
+                    x_val, y_val, z_val, al, kwargs
+                )
+                print(f"Validation loss: {val_loss:.4f}")
+                print(f"  Val SupCon: {val_supcon:.4f}")
+                print(f"  Val Redshift: {val_z:.4f}\n")
+
+                if val_loss < best_val_loss:
+                    best_val_loss = val_loss
+                    patience_counter = 0
+                else:
+                    patience_counter += 1
+                    if patience_counter >= early_stopping_patience:
+                        print(
+                            f"Early stopping triggered after {epoch+1} epochs. "
+                            f"Best validation loss: {best_val_loss:.4f}"
+                        )
+                        break
+                epoch_losses["val_loss"].append(float(val_loss))
+
+            losses.append(epoch_losses)
+        return losses
+"""

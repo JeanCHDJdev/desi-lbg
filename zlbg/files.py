@@ -19,6 +19,10 @@ def get_base_dir() -> Path:
 def get_data_dir() -> Path:
     return get_base_dir() / "datasets"
 
+def get_model_directory(model_index: int) -> Path:
+    assert isinstance(model_index, int), "model_index must be an integer"
+    return get_base_dir() / "models" / f"contrastive_{model_index}"
+
 
 class LBGIngestor:
     """
@@ -557,6 +561,12 @@ class LBGIngestor:
         self.spectra_types = ["UNKNOWN", "ELG", "QSO", "LBG", "BAD"]
         return Y_contracted
 
+    def reset_rng(self, random_state):
+        """
+        Reset the random number generator with a new seed.
+        """
+        self.rng = np.random.default_rng(random_state)
+
     def labelize(self, objclass, z, z_conf):
         """
         Labelize dataset as a one-hot encoding matrix based on the configured classification type.
@@ -600,16 +610,15 @@ class LBGIngestor:
         ), "Each sample must belong to exactly one class"
         return Y
 
-    def train_test_split(self, no_train_tids_lbgs, tids, Y, test_size=0.2):
+    def train_test_split(self, no_train_tids_lbgs, tids, Y, test_size=0.25, val_size=0.15):
         """
-        Split dataset into train/test sets.
+        Split dataset into train/validation/test sets.
 
         Rules:
         - LBGs listed in `no_train_tids_lbgs` are held out for testing.
         - Bad/Unknown labeled objects always go to the test set.
-        - Contaminants are split randomly with probability `test_size` on the unique TIDS
-        (such that we do not use the same target in both train and test, but at e.g. different exposure times.
-        - Remaining LBGs and non-test contaminants go to train.
+        - Contaminants are split randomly with probability `test_size` on the unique TIDS.
+        - If val_size > 0, validation set is taken from the training set (after test split).
         """
         label_names = self.spectra_types
         idx_lbgs = [
@@ -632,7 +641,7 @@ class LBGIngestor:
         print(
             f"Total objects: {len(tids)}, LBGs: {np.sum(is_lbg)}, bad/unknown: {np.sum(is_bad_or_unknown)}, contaminants: {np.sum(is_contaminant)}, no_train LBGs: {len(no_train_tids_lbgs)}"
         )
-        print(len(is_lbg), len(tids), len(no_train_tids_lbgs))
+
         is_lbg_train = is_lbg & ~np.isin(tids, no_train_tids_lbgs)
 
         unique_contam_tids = np.unique(tids[is_contaminant])
@@ -645,31 +654,69 @@ class LBGIngestor:
         is_test = (
             is_bad_or_unknown | is_contaminant_test | np.isin(tids, no_train_tids_lbgs)
         )
-        is_train = is_lbg_train | is_contaminant_train
+        is_train_initial = is_lbg_train | is_contaminant_train
 
-        ## Sanity checks that the train / test / split procedure worked as intended
-        # 1) if an object is in train, it cannot be in test
+        if val_size > 0:
+            unique_train_tids = np.unique(tids[is_train_initial])
+            random_val_split = self.rng.random(len(unique_train_tids))
+            val_tids = unique_train_tids[random_val_split < val_size]
+            
+            is_validate = is_train_initial & np.isin(tids, val_tids)
+            is_train = is_train_initial & ~is_validate
+        else:
+            is_train = is_train_initial
+            is_validate = np.zeros(len(tids), dtype=bool)
+
+        train_mask = is_train
+        test_mask = is_test
+        val_mask = is_validate
+
         assert np.all(~(is_train & is_test)), "Training and test sets overlap!"
-        # 2) all objects must be in either train or test
-        assert np.all(
-            is_train | is_test
-        ), "Some objects are neither in training nor test sets!"
-        # 3) no LBGs from the no-train list are in the training set
+        if val_size > 0:
+            assert np.all(~(is_train & is_validate)), "Training and validation sets overlap!"
+            assert np.all(~(is_test & is_validate)), "Test and validation sets overlap!"
+            assert np.all(
+                is_train | is_test | is_validate
+            ), "Some objects are in none of the sets!"
+            assert (
+                np.intersect1d(tids[is_train], tids[is_validate]).size == 0
+            ), "Train and validation share TIDs!"
+            assert (
+                np.intersect1d(tids[is_train], tids[is_test]).size == 0
+            ), "Train and test share TIDs!"
+            assert (
+                np.intersect1d(tids[is_validate], tids[is_test]).size == 0
+            ), "Validation and test share TIDs!"
+        else:
+            assert np.all(
+                is_train | is_test
+            ), "Some objects are neither in training nor test sets!"
+        
         assert (
             np.intersect1d(tids[is_train], no_train_tids_lbgs).size == 0
         ), "Some train IDs are in the no-train list."
-        # 4) all bad/unknown objects are in the test set
         assert np.all(
             is_bad_or_unknown <= is_test
         ), "Some bad/unknown objects are in the training set!"
-        # 5) All contaminants have unique TIDs in either train or test, not both
         assert (
             np.intersect1d(np.unique(tids[is_contaminant_train]), contam_test_tids).size
             == 0
         ), "Some contaminant TIDs are in both training and test sets!"
 
-        return is_train, is_test
+        ## also check that each dataset has at least one of each class
+        for split_name, split_mask in zip(
+            ["train", "test", "val"], [train_mask, test_mask, val_mask]
+        ):
+            split_Y = Y[split_mask]
+            for i in range(Y.shape[1]):
+                if i not in idx_bad_unknown or i not in [label_names.index("STAR")]:
+                    n_class = np.sum(split_Y[:, i] == 1)
+                    if n_class == 0:
+                        print(
+                            f"Warning: no objects of class {label_names[i]} in {split_name} set."
+                        )
 
+        return train_mask, test_mask, val_mask
     @staticmethod
     def pixel_to_spectype(pixel):
         """
@@ -706,7 +753,7 @@ class LBGIngestor:
         - "QSO": QSO sample from deep-fuji.
         - "Sim LBG": Simulated LBG sample (all, odd or even)
         """
-        avb_samples = ["VI", "ELG", "QSO"]
+        avb_samples = ["VI", "ELG", "QSO", "t26_SUPRIME", "XMM"]
         if sample not in avb_samples and "Sim LBG" not in sample:
             raise ValueError(
                 f"sample must be one of {avb_samples} or include 'Sim LBG'"
@@ -752,6 +799,30 @@ class LBGIngestor:
                 )
                 suffix_list.append("-80871-60min" + str(subset) + ".fits")
                 truth_list.append(self.data_root / "80871_VI.fits")  # TMG and BXU
+
+        elif sample == "t26_SUPRIME":
+            # Independent sample of LBGs
+            # VI Arjun (Tertiary 26) SUPRIME selection
+            # Warning : definition of redshifts is a bit different here
+            prefix = '/global/cfs/cdirs/desi/users/raichoor/laelbg/loa/healpix/tertiary26-thru20230416-loa/coadd-'
+            suffix = '.fits'
+            truth = self.data_root / 't26_lbg_suprime_VI.fits'
+
+            pixel_list = [ 27245,  27247,  27256, 27257, 27258, 27259, 27344]
+
+            return self.read_pixels_desi(prefix, suffix, pixel_list, truth)
+
+        elif sample == "XMM":
+            # Independent sample of LBGs
+            # XMM 300 objects VIed by Vanina
+            # Coadd helpix XMM field  tertiary 15
+            prefix = '/global/cfs/cdirs/desi/users/raichoor/laelbg/loa/healpix/tertiary15-thru20221216-loa/coadd-'
+            suffix = '.fits'
+            truth = self.data_root / 'xmm_tertiary15_VI.fits'
+
+            pixel_list = [17677, 17679, 17682, 17686, 17688, 17689, 17690, 17691]
+
+            return self.read_pixels_desi(prefix, suffix, pixel_list, truth)
 
         elif sample == "ELG":
             # ELG sample
@@ -874,7 +945,7 @@ class LBGIngestor:
             elif tids_odd is not None:
                 tids, X, Y, z = tids_odd, X_odd, Y_odd, z_odd
             return tids, X, Y, z
-
+        
         return self.read_tiles_desi(prefix_list, suffix_list, truth_list)
 
     @staticmethod
@@ -983,6 +1054,9 @@ class LBGIngestor:
         """
 
         if n_augment == 1:
+            ## z-score dataset if needed
+            if do_zscore:
+                X = self.zscore_spectra(X, sigma_clip_level=sigma_clip_level)
             return X, Y, z, tids, np.zeros(len(tids), dtype=bool)
 
         #### here we do the data augmentation in redshift. The data augmentation is already done in noise / photometry by subsampling
@@ -1287,3 +1361,28 @@ class LBGIngestor:
         tids = np.array(tids)
         h.write([tids], names=["TARGETID"], extname="METADATA")
         h.close()
+
+def import_data(config, lbg_ingestor, contam_ingestor):
+    """
+    From the configuration files and id files, import the necessary datasets into a 
+    convenient DataFrame for processing.
+    """
+    ## request the VI sample
+    tids_vi, X_vi, Y_vi_large, z_vi = lbg_ingestor.request_sample(sample='VI')
+    tids_qso, X_qso, Y_qso, z_qso = contam_ingestor.request_sample(sample='QSO')
+    tids_elg, X_elg, Y_elg, z_elg = contam_ingestor.request_sample(sample='ELG')
+    # NOTE : co-add 6 does not exist, so the files are shown as not found.
+    ## if we do a label contraction
+    contract_labels = False
+    if contract_labels:
+        Y_vi = lbg_ingestor.reclassify(Y_vi_large)
+    else:   
+        Y_vi = Y_vi_large
+
+    ## let's relabel the contaminants (for now, Y_qso and Y_elg are all NaN)
+    # first set all to 0
+    Y_qso = np.zeros((len(tids_qso), Y_vi.shape[1]))
+    # fill only on column index with spectra_type == "QSO"
+    Y_qso[:, lbg_ingestor.spectra_types.index('QSO')] = 1
+    Y_elg = np.zeros((len(tids_elg), Y_vi.shape[1]))
+    Y_elg[:, lbg_ingestor.spectra_types.index('ELG')] = 1
