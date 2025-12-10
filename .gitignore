@@ -1,10 +1,8 @@
 # data
 datasets**
 
-# keras models
-*.h5
-*.hdf5
-*.keras
+# models
+models**
 
 # redrock
 rr**
