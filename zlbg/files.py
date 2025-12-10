@@ -19,6 +19,7 @@ def get_base_dir() -> Path:
 def get_data_dir() -> Path:
     return get_base_dir() / "datasets"
 
+
 def get_model_directory(model_index: int) -> Path:
     assert isinstance(model_index, int), "model_index must be an integer"
     return get_base_dir() / "models" / f"contrastive_{model_index}"
@@ -610,7 +611,9 @@ class LBGIngestor:
         ), "Each sample must belong to exactly one class"
         return Y
 
-    def train_test_split(self, no_train_tids_lbgs, tids, Y, test_size=0.25, val_size=0.15):
+    def train_test_split(
+        self, no_train_tids_lbgs, tids, Y, test_size=0.25, val_size=0.15
+    ):
         """
         Split dataset into train/validation/test sets.
 
@@ -660,7 +663,7 @@ class LBGIngestor:
             unique_train_tids = np.unique(tids[is_train_initial])
             random_val_split = self.rng.random(len(unique_train_tids))
             val_tids = unique_train_tids[random_val_split < val_size]
-            
+
             is_validate = is_train_initial & np.isin(tids, val_tids)
             is_train = is_train_initial & ~is_validate
         else:
@@ -673,7 +676,9 @@ class LBGIngestor:
 
         assert np.all(~(is_train & is_test)), "Training and test sets overlap!"
         if val_size > 0:
-            assert np.all(~(is_train & is_validate)), "Training and validation sets overlap!"
+            assert np.all(
+                ~(is_train & is_validate)
+            ), "Training and validation sets overlap!"
             assert np.all(~(is_test & is_validate)), "Test and validation sets overlap!"
             assert np.all(
                 is_train | is_test | is_validate
@@ -691,7 +696,7 @@ class LBGIngestor:
             assert np.all(
                 is_train | is_test
             ), "Some objects are neither in training nor test sets!"
-        
+
         assert (
             np.intersect1d(tids[is_train], no_train_tids_lbgs).size == 0
         ), "Some train IDs are in the no-train list."
@@ -717,6 +722,7 @@ class LBGIngestor:
                         )
 
         return train_mask, test_mask, val_mask
+
     @staticmethod
     def pixel_to_spectype(pixel):
         """
@@ -804,11 +810,11 @@ class LBGIngestor:
             # Independent sample of LBGs
             # VI Arjun (Tertiary 26) SUPRIME selection
             # Warning : definition of redshifts is a bit different here
-            prefix = '/global/cfs/cdirs/desi/users/raichoor/laelbg/loa/healpix/tertiary26-thru20230416-loa/coadd-'
-            suffix = '.fits'
-            truth = self.data_root / 't26_lbg_suprime_VI.fits'
+            prefix = "/global/cfs/cdirs/desi/users/raichoor/laelbg/loa/healpix/tertiary26-thru20230416-loa/coadd-"
+            suffix = ".fits"
+            truth = self.data_root / "t26_lbg_suprime_VI.fits"
 
-            pixel_list = [ 27245,  27247,  27256, 27257, 27258, 27259, 27344]
+            pixel_list = [27245, 27247, 27256, 27257, 27258, 27259, 27344]
 
             return self.read_pixels_desi(prefix, suffix, pixel_list, truth)
 
@@ -816,9 +822,9 @@ class LBGIngestor:
             # Independent sample of LBGs
             # XMM 300 objects VIed by Vanina
             # Coadd helpix XMM field  tertiary 15
-            prefix = '/global/cfs/cdirs/desi/users/raichoor/laelbg/loa/healpix/tertiary15-thru20221216-loa/coadd-'
-            suffix = '.fits'
-            truth = self.data_root / 'xmm_tertiary15_VI.fits'
+            prefix = "/global/cfs/cdirs/desi/users/raichoor/laelbg/loa/healpix/tertiary15-thru20221216-loa/coadd-"
+            suffix = ".fits"
+            truth = self.data_root / "xmm_tertiary15_VI.fits"
 
             pixel_list = [17677, 17679, 17682, 17686, 17688, 17689, 17690, 17691]
 
@@ -945,7 +951,7 @@ class LBGIngestor:
             elif tids_odd is not None:
                 tids, X, Y, z = tids_odd, X_odd, Y_odd, z_odd
             return tids, X, Y, z
-        
+
         return self.read_tiles_desi(prefix_list, suffix_list, truth_list)
 
     @staticmethod
@@ -1362,27 +1368,28 @@ class LBGIngestor:
         h.write([tids], names=["TARGETID"], extname="METADATA")
         h.close()
 
+
 def import_data(config, lbg_ingestor, contam_ingestor):
     """
-    From the configuration files and id files, import the necessary datasets into a 
+    From the configuration files and id files, import the necessary datasets into a
     convenient DataFrame for processing.
     """
     ## request the VI sample
-    tids_vi, X_vi, Y_vi_large, z_vi = lbg_ingestor.request_sample(sample='VI')
-    tids_qso, X_qso, Y_qso, z_qso = contam_ingestor.request_sample(sample='QSO')
-    tids_elg, X_elg, Y_elg, z_elg = contam_ingestor.request_sample(sample='ELG')
+    tids_vi, X_vi, Y_vi_large, z_vi = lbg_ingestor.request_sample(sample="VI")
+    tids_qso, X_qso, Y_qso, z_qso = contam_ingestor.request_sample(sample="QSO")
+    tids_elg, X_elg, Y_elg, z_elg = contam_ingestor.request_sample(sample="ELG")
     # NOTE : co-add 6 does not exist, so the files are shown as not found.
     ## if we do a label contraction
     contract_labels = False
     if contract_labels:
         Y_vi = lbg_ingestor.reclassify(Y_vi_large)
-    else:   
+    else:
         Y_vi = Y_vi_large
 
     ## let's relabel the contaminants (for now, Y_qso and Y_elg are all NaN)
     # first set all to 0
     Y_qso = np.zeros((len(tids_qso), Y_vi.shape[1]))
     # fill only on column index with spectra_type == "QSO"
-    Y_qso[:, lbg_ingestor.spectra_types.index('QSO')] = 1
+    Y_qso[:, lbg_ingestor.spectra_types.index("QSO")] = 1
     Y_elg = np.zeros((len(tids_elg), Y_vi.shape[1]))
-    Y_elg[:, lbg_ingestor.spectra_types.index('ELG')] = 1
+    Y_elg[:, lbg_ingestor.spectra_types.index("ELG")] = 1

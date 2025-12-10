@@ -16,13 +16,14 @@ from tensorflow.keras.layers import (
     GlobalAveragePooling1D,
     MaxPooling1D,
     Dropout,
-    SpatialDropout1D
+    SpatialDropout1D,
 )
 from tensorflow.keras.models import Model
 from tensorflow.keras.initializers import glorot_uniform
 from tensorflow.keras import regularizers
 from tensorflow.keras.optimizers import Adam
 from tensorflow.keras import backend as K
+
 
 class ContrastiveLearning:
     def __init__(
@@ -48,7 +49,7 @@ class ContrastiveLearning:
             if not self.logger.handlers:
                 handler = logging.StreamHandler()
                 formatter = logging.Formatter(
-                    '%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+                    "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
                 )
                 handler.setFormatter(formatter)
                 self.logger.addHandler(handler)
@@ -129,7 +130,7 @@ class ContrastiveLearning:
             base_rel *= pairwise_weights
 
         # redshift neighbor filtering
-        if z is not None and delta_z is not None:
+        if z is not None and (delta_z is not None or sigma_z is not None):
             # |z_i - z_j|
             z = tf.reshape(z, [-1, 1])
             dz = tf.abs(z - tf.transpose(z))  # [B, B]
@@ -140,9 +141,10 @@ class ContrastiveLearning:
                 # binary mask
                 redshift_mask = tf.cast(dz < delta_z, tf.float32)
             else:
+                # gaussian mask
                 redshift_mask = tf.exp(-0.5 * (dz / sigma_z) ** 2)
-            # (1 - is_lbg_pair)  -> for non-LBG pairs, multiplier = 0
-            # is_lbg_pair * redshift_mask 
+            # (1 - is_lbg_pair)  -> for non-LBG pairs, multiplier = 1
+            # is_lbg_pair * redshift_mask
             # => for LBG-like<->LBG-like pairs, apply redshift filter
             base_rel *= 1.0 - is_lbg_pair + is_lbg_pair * redshift_mask
 
@@ -228,9 +230,13 @@ class ContrastiveLearning:
             raise ValueError("Only one of delta_z or sigma_z should be provided.")
         elif verbosity:
             if delta_z is not None:
-                self.logger.info(f"Using $\\Delta z = {delta_z}$ for redshift relationships.")
+                self.logger.info(
+                    f"Using $\\Delta z = {delta_z}$ for redshift relationships."
+                )
             elif sigma_z is not None:
-                self.logger.info(f"Using $\\sigma_z = {sigma_z}$ for redshift relationships.")
+                self.logger.info(
+                    f"Using $\\sigma_z = {sigma_z}$ for redshift relationships."
+                )
             else:
                 self.logger.info("No redshift weighting will be applied.")
 
@@ -287,9 +293,7 @@ class ContrastiveLearning:
                     "weight_matrix": weight_matrix,
                     "batch_size": batch_size,
                 }
-                val_loss = self.compute_validation_loss(
-                    x_val, y_val, z_val, kwargs
-                )
+                val_loss = self.compute_validation_loss(x_val, y_val, z_val, kwargs)
 
                 if val_loss < best_val_loss:
                     best_val_loss = val_loss
@@ -320,7 +324,7 @@ class ContrastiveLearning:
     def compute_validation_loss(self, x_val, y_val, z_val, kwargs, batch_size=256):
         """
         Compute validation loss over batches to avoid memory issues with large validation sets.
-        
+
         Args:
             x_val: Validation input features
             y_val: Validation labels
@@ -328,31 +332,31 @@ class ContrastiveLearning:
             al: Alpha parameter for loss weighting
             kwargs: Dictionary containing delta_z, sigma_z, weight_matrix
             batch_size: Batch size for validation (default: 256)
-        
+
         Returns:
             Tuple of (total_loss, supcon_loss, redshift_loss) averaged over all batches
         """
         delta_z = kwargs.get("delta_z", 0.1)
         sigma_z = kwargs.get("sigma_z", 0.05)
         weight_matrix = kwargs.get("weight_matrix", None)
-        
+
         n_samples = len(x_val)
         n_batches = (n_samples + batch_size - 1) // batch_size  # ceil division
-        
+
         val_losses = []
-        
+
         with tqdm(total=n_batches, desc="validation") as pbar:
             for i in range(n_batches):
                 start_idx = i * batch_size
                 end_idx = min((i + 1) * batch_size, n_samples)
-                
+
                 batch_x = x_val[start_idx:end_idx]
                 batch_y = y_val[start_idx:end_idx]
                 batch_z = z_val[start_idx:end_idx]
-                
+
                 embeddings = self.model(batch_x, training=False)
                 batch_y = tf.cast(batch_y, tf.int32)
-                
+
                 relationships = self.compute_relationships(
                     labels=batch_y,
                     z=batch_z,
@@ -362,7 +366,7 @@ class ContrastiveLearning:
                 )
                 val_loss = self.supcon_loss(embeddings, relationships)
                 val_losses.append(float(val_loss))
-                
+
                 pbar.set_postfix(
                     {
                         "val_loss": f"{float(val_loss):.4f}",
@@ -370,23 +374,21 @@ class ContrastiveLearning:
                 )
                 pbar.update(1)
 
-        return (
-            np.mean(val_losses)
-        )
+        return np.mean(val_losses)
 
     ## factory method to regenerate a contrastive model based on the saved config
     @staticmethod
     def from_config(config, model):
-        #read yaml
+        # read yaml
         with open(config, "r") as f:
             config = yaml.safe_load(f)
-        
+
         ingestor = zfile.LBGIngestor(
-            l_min=config['ingestor']['l_min'],
-            l_max=config['ingestor']['l_max'],
-            dl=config['ingestor']['dl'],
-            classification=config['ingestor']['classification'],
-            random_state=config['ingestor']['random_state'],
+            l_min=config["ingestor"]["l_min"],
+            l_max=config["ingestor"]["l_max"],
+            dl=config["ingestor"]["dl"],
+            classification=config["ingestor"]["classification"],
+            random_state=config["ingestor"]["random_state"],
         )
         return ContrastiveLearning(
             model=model,
@@ -430,7 +432,9 @@ def twin_encoder(input_shape, reg_conv=2e-4, verbosity=False) -> Model:
     h = Activation("gelu")(h)
 
     embeddings = Dense(128, activation=None, name="proj_fc3")(h)
-    embeddings = Lambda(lambda x: K.l2_normalize(x, axis=1), name="embeddings")(embeddings)
+    embeddings = Lambda(lambda x: K.l2_normalize(x, axis=1), name="embeddings")(
+        embeddings
+    )
 
     model = Model(inputs=X_input, outputs=embeddings, name="Encoder")
 
