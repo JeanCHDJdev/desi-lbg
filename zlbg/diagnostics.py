@@ -33,10 +33,10 @@ def plot_templates(
     )
     color_list = ["red", "blue", "violet", "green"]
     label_list = [
-        "LBG without LAE",
-        "LBG with small LAE",
-        "LBG with medium LAE",
-        "LBG with strong LAE",
+        "LBG (no LAE)",
+        "LBGEA (small LAE)",
+        "LBGEA (medium LAE)",
+        "LAE",
     ]
 
     templates = []
@@ -163,10 +163,11 @@ def plot_pca_eigenvalues(lbg_ingestor, pca):
     plt.xlabel("Wavelength [A]")
     plt.ylabel("Flux [arbitrary units]")
 
+
 def get_label(network, statistic, width=0.1):
     """
     Generate LaTeX labels for network performance statistics.
-    
+
     Parameters:
     -----------
     network : str
@@ -175,21 +176,21 @@ def get_label(network, statistic, width=0.1):
         Statistic type ('efficiency', 'purity', or 'outlier_rate')
     width : float
         Redshift tolerance for outlier rate (default: 0.1)
-    
+
     Returns:
     --------
     str : LaTeX formatted label
     """
     net = network
-    if network.lower() == 'cnn':
-        net = 'CNN'
-    if network.lower() == 'zcon':
-        net = 'Zcon'
-    
+    if network.lower() == "cnn":
+        net = "CNN"
+    if network.lower() == "zcon":
+        net = "Zcon"
+
     labels = {
-        'efficiency': rf'$\epsilon_{{\rm {net}}}=\frac{{N^{{\rm LBG}}_{{\rm {net}}}}}{{N^{{\rm LBG}}_{{\rm VI}}}}$',
-        'purity': rf'$\pi_{{\rm {net}}}=\frac{{N^{{\rm LBG}}_{{\rm {net}}}}}{{N_{{\rm {net}}}}}$',
-        'outlier_rate': rf'$\eta_{{\rm {net}}}=\frac{{N^{{\rm LBG}}_{{|\Delta z|>{width}}}}}{{N^{{\rm LBG}}_{{\rm {net}}}}}$'
+        "efficiency": rf"$\epsilon_{{\rm {net}}}=\frac{{N^{{\rm LBG}}_{{\rm {net}}}}}{{N^{{\rm LBG}}_{{\rm VI}}}}$",
+        "purity": rf"$\pi_{{\rm {net}}}=\frac{{N^{{\rm LBG}}_{{\rm {net}}}}}{{N_{{\rm {net}}}}}$",
+        "outlier_rate": rf"$\eta_{{\rm {net}}}=\frac{{N^{{\rm LBG}}_{{|\Delta z|>{width}}}}}{{N^{{\rm LBG}}_{{\rm {net}}}}}$",
     }
-    
-    return labels.get(statistic, '')
+
+    return labels.get(statistic, "")

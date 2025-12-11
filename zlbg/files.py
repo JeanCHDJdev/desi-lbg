@@ -24,6 +24,9 @@ def get_model_directory(model_index: int) -> Path:
     assert isinstance(model_index, int), "model_index must be an integer"
     return get_base_dir() / "models" / f"contrastive_{model_index}"
 
+def get_redrock_dir() -> Path:
+    return get_data_dir() / "rr"
+
 
 class LBGIngestor:
     """
@@ -174,6 +177,7 @@ class LBGIngestor:
             "OVI(1032)": 1031.912,
             "LYB": 1025.72,
         }
+        # from the templates reading, see diagnostics.py
         self.template_id_to_index = {
             "LBG": [0],
             "LBGEA": [1, 2],
@@ -982,17 +986,17 @@ class LBGIngestor:
 
         if sigma_clip_level is not None:
             clipped = sigma_clip(flux, sigma=sigma_clip_level, axis=1, maxiters=5)
-            median = np.ma.median(clipped, axis=1, keepdims=True)
+            mean = np.ma.mean(clipped, axis=1, keepdims=True)
             std = np.ma.std(clipped, axis=1, keepdims=True)
-            normalized = (flux - median.data) / std.data
+            normalized = (flux - mean.data) / std.data
         else:
-            median = np.median(flux, axis=1, keepdims=True)
+            mean = np.mean(flux, axis=1, keepdims=True)
             std = np.std(flux, axis=1, keepdims=True)
 
             assert np.all(
                 std > 0
             ), "Standard deviation is zero for at least one spectrum."
-            normalized = (flux - median) / std
+            normalized = (flux - mean) / std
 
         if is_1d:
             return normalized.squeeze()
@@ -1062,8 +1066,10 @@ class LBGIngestor:
         if n_augment == 1:
             ## z-score dataset if needed
             if do_zscore:
-                X = self.zscore_spectra(X, sigma_clip_level=sigma_clip_level)
-            return X, Y, z, tids, np.zeros(len(tids), dtype=bool)
+                X_zs = self.zscore_spectra(X, sigma_clip_level=sigma_clip_level)
+            else:
+                X_zs = X
+            return X_zs, Y, z, tids, np.zeros(len(tids), dtype=bool)
 
         #### here we do the data augmentation in redshift. The data augmentation is already done in noise / photometry by subsampling
         # exposures. Our goal here is to shift the local redshift of sources and complete the spectrum to match the wavelength coverage
@@ -1128,6 +1134,12 @@ class LBGIngestor:
                     )
                     X_lbg_aug[spec_index, :] = X_no_contam[i, :]
                     z_lbg_aug[spec_index] = z_no_contam[i]
+
+                    if do_zscore:
+                        X_lbg_aug[spec_index, :] = self.zscore_spectra(
+                            X_lbg_aug[spec_index, :],
+                            sigma_clip_level=sigma_clip_level,
+                        )
                 else:
                     is_augmented[spec_index] = True
                     spec_type = self.spectra_types[np.argmax(Y_no_contam[i])]
@@ -1156,6 +1168,11 @@ class LBGIngestor:
                         do_zscore=do_zscore,
                         sigma_clip_level=sigma_clip_level,
                     )
+                    
+                    if do_zscore:
+                        new_flux = self.zscore_spectra(
+                            new_flux, sigma_clip_level=sigma_clip_level
+                        )
 
                     X_lbg_aug[spec_index, :] = new_flux
 
