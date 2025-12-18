@@ -24,6 +24,7 @@ def get_model_directory(model_index: int) -> Path:
     assert isinstance(model_index, int), "model_index must be an integer"
     return get_base_dir() / "models" / f"contrastive_{model_index}"
 
+
 def get_redrock_dir() -> Path:
     return get_data_dir() / "rr"
 
@@ -754,7 +755,7 @@ class LBGIngestor:
 
         return
 
-    def request_sample(self, sample="VI"):
+    def request_sample(self, sample="VI", depths=None):
         """
         Request a specific sample from the datasets.
         Available samples are:
@@ -762,12 +763,34 @@ class LBGIngestor:
         - "ELG": ELG sample from deep-fuji.
         - "QSO": QSO sample from deep-fuji.
         - "Sim LBG": Simulated LBG sample (all, odd or even)
+        - "t26_SUPRIME": Independent sample of LBGs from Tertiary 26 SUPRIME selection.
+        - "XMM": Independent sample of LBGs from XMM field tertiary 15 (NOTE: redshift defintion is different).
+
+        Parameters
+        ----------
+        sample : str
+            The sample to request. Must be one of "VI", "ELG", "QSO", "Sim LBG",
+            "t26_SUPRIME", or "XMM".
+        depth : str, optional
+            Optionally, a specific observation depth (depends on the chosen sample).
         """
         avb_samples = ["VI", "ELG", "QSO", "t26_SUPRIME", "XMM"]
         if sample not in avb_samples and "Sim LBG" not in sample:
             raise ValueError(
                 f"sample must be one of {avb_samples} or include 'Sim LBG'"
             )
+
+        def format_depth(depths, accepted_depths):
+            if depths is None:
+                depths = accepted_depths
+            if isinstance(depths, str):
+                depths = [depths]
+            for d in depths:
+                if d not in accepted_depths:
+                    raise ValueError(f"depth must be one of {accepted_depths}")
+            assert depths is not None, "Depths must not be None"
+            assert len(depths) > 0, "No depths specified"
+            return depths
 
         vi_dir = get_data_dir()
 
@@ -776,39 +799,44 @@ class LBGIngestor:
         truth_list = []
 
         if sample == "VI":
-            #### tile 80871 with VI (deep-fuji)
-            prefix_list.append(
-                "/global/cfs/cdirs/desi/spectro/redux/deep-fuji/tiles/cumulative/80871/20210430/coadd-"
-            )
-            suffix_list.append("-80871-thru20210430.fits")
-            truth_list.append(self.data_root / "80871_VI.fits")  # TMG and BXU
+            depths = format_depth(depths, accepted_depths=["max", "120min", "60min"])
 
-            #### tile 80871 with VI (loa)
-            prefix_list.append(
-                "/global/cfs/cdirs/desi/spectro/redux/loa/tiles/cumulative/80871/20210430/coadd-"
-            )
-            suffix_list.append("-80871-thru20210430.fits")
-            truth_list.append(self.data_root / "80871_VI.fits")  # TMG and BXU
-
-            #### tile 80871 with VI (deep-fuji) - 120 minutes
-            for subset in range(1, 2):
+            if "max" in depths:
+                #### tile 80871 with VI (deep-fuji)
                 prefix_list.append(
-                    "/global/cfs/cdirs/desi/users/raichoor/laelbg/deep-fuji/tiles/120min/80871/"
-                    + str(subset)
-                    + "/coadd-"
+                    "/global/cfs/cdirs/desi/spectro/redux/deep-fuji/tiles/cumulative/80871/20210430/coadd-"
                 )
-                suffix_list.append("-80871-120min" + str(subset) + ".fits")
+                suffix_list.append("-80871-thru20210430.fits")
                 truth_list.append(self.data_root / "80871_VI.fits")  # TMG and BXU
 
-            #### tile 80871 with VI (deep-fuji) - 60 minutes
-            for subset in range(1, 5):
+                #### tile 80871 with VI (loa)
                 prefix_list.append(
-                    "/global/cfs/cdirs/desi/users/raichoor/laelbg/deep-fuji/tiles/60min/80871/"
-                    + str(subset)
-                    + "/coadd-"
+                    "/global/cfs/cdirs/desi/spectro/redux/loa/tiles/cumulative/80871/20210430/coadd-"
                 )
-                suffix_list.append("-80871-60min" + str(subset) + ".fits")
+                suffix_list.append("-80871-thru20210430.fits")
                 truth_list.append(self.data_root / "80871_VI.fits")  # TMG and BXU
+
+            if "120min" in depths:
+                #### tile 80871 with VI (deep-fuji) - 120 minutes
+                for subset in range(1, 2):
+                    prefix_list.append(
+                        "/global/cfs/cdirs/desi/users/raichoor/laelbg/deep-fuji/tiles/120min/80871/"
+                        + str(subset)
+                        + "/coadd-"
+                    )
+                    suffix_list.append("-80871-120min" + str(subset) + ".fits")
+                    truth_list.append(self.data_root / "80871_VI.fits")  # TMG and BXU
+
+            if "60min" in depths:
+                #### tile 80871 with VI (deep-fuji) - 60 minutes
+                for subset in range(1, 5):
+                    prefix_list.append(
+                        "/global/cfs/cdirs/desi/users/raichoor/laelbg/deep-fuji/tiles/60min/80871/"
+                        + str(subset)
+                        + "/coadd-"
+                    )
+                    suffix_list.append("-80871-60min" + str(subset) + ".fits")
+                    truth_list.append(self.data_root / "80871_VI.fits")  # TMG and BXU
 
         elif sample == "t26_SUPRIME":
             # Independent sample of LBGs
@@ -835,94 +863,99 @@ class LBGIngestor:
             return self.read_pixels_desi(prefix, suffix, pixel_list, truth)
 
         elif sample == "ELG":
+            depths = format_depth(depths, accepted_depths=["4x", "1x"])
             # ELG sample
-            prefix_list = []
-            suffix_list = []
-            truth_list = []
 
-            ### fuji 4x depth
-            prefix_list.append(
-                "/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80606/1/coadd-"
-            )
-            suffix_list.append("-80606-4xsubset1.fits")
-            truth_list.append(self.data_root / "VI_ELG_for_CNN_LBG.fits")
-
-            prefix_list.append(
-                "/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80608/1/coadd-"
-            )
-            suffix_list.append("-80608-4xsubset1.fits")
-            truth_list.append(self.data_root / "VI_ELG_for_CNN_LBG.fits")
-
-            prefix_list.append(
-                "/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80608/2/coadd-"
-            )
-            suffix_list.append("-80608-4xsubset2.fits")
-            truth_list.append(self.data_root / "VI_ELG_for_CNN_LBG.fits")
-
-            prefix_list.append(
-                "/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80608/3/coadd-"
-            )
-            suffix_list.append("-80608-4xsubset3.fits")
-            truth_list.append(self.data_root / "VI_ELG_for_CNN_LBG.fits")
-
-            #### tile 80606 loa 1x depth
-            for subset in range(1, 3):
+            if "4x" in depths:
+                ### fuji 4x depth
                 prefix_list.append(
-                    "/global/cfs/cdirs/desi/spectro/redux/loa/tiles/1x_depth/80606/"
-                    + str(subset)
-                    + "/coadd-"
+                    "/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80606/1/coadd-"
                 )
-                suffix_list.append("-80606-1x_depth-" + str(subset) + ".fits")
+                suffix_list.append("-80606-4xsubset1.fits")
                 truth_list.append(self.data_root / "VI_ELG_for_CNN_LBG.fits")
 
-            #### tile 80608 loa 1x depth
-            for subset in range(1, 6):
                 prefix_list.append(
-                    "/global/cfs/cdirs/desi/spectro/redux/loa/tiles/1x_depth/80608/"
-                    + str(subset)
-                    + "/coadd-"
+                    "/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80608/1/coadd-"
                 )
-                suffix_list.append("-80608-1x_depth-" + str(subset) + ".fits")
+                suffix_list.append("-80608-4xsubset1.fits")
                 truth_list.append(self.data_root / "VI_ELG_for_CNN_LBG.fits")
+
+                prefix_list.append(
+                    "/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80608/2/coadd-"
+                )
+                suffix_list.append("-80608-4xsubset2.fits")
+                truth_list.append(self.data_root / "VI_ELG_for_CNN_LBG.fits")
+
+                prefix_list.append(
+                    "/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80608/3/coadd-"
+                )
+                suffix_list.append("-80608-4xsubset3.fits")
+                truth_list.append(self.data_root / "VI_ELG_for_CNN_LBG.fits")
+
+            if "1x" in depths:
+                #### tile 80606 loa 1x depth
+                for subset in range(1, 3):
+                    prefix_list.append(
+                        "/global/cfs/cdirs/desi/spectro/redux/loa/tiles/1x_depth/80606/"
+                        + str(subset)
+                        + "/coadd-"
+                    )
+                    suffix_list.append("-80606-1x_depth-" + str(subset) + ".fits")
+                    truth_list.append(self.data_root / "VI_ELG_for_CNN_LBG.fits")
+
+                #### tile 80608 loa 1x depth
+                for subset in range(1, 6):
+                    prefix_list.append(
+                        "/global/cfs/cdirs/desi/spectro/redux/loa/tiles/1x_depth/80608/"
+                        + str(subset)
+                        + "/coadd-"
+                    )
+                    suffix_list.append("-80608-1x_depth-" + str(subset) + ".fits")
+                    truth_list.append(self.data_root / "VI_ELG_for_CNN_LBG.fits")
 
         elif sample == "QSO":
-            prefix_list.append(
-                "/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80605/1/coadd-"
-            )
-            suffix_list.append("-80605-4xsubset1.fits")
-            truth_list.append(self.data_root / "VI_QSO_for_CNN_LBG.fits")
+            depths = format_depth(depths, accepted_depths=["4x", "1x"])
 
-            prefix_list.append(
-                "/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80607/1/coadd-"
-            )
-            suffix_list.append("-80607-4xsubset1.fits")
-            truth_list.append(self.data_root / "VI_QSO_for_CNN_LBG.fits")
-
-            prefix_list.append(
-                "/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80607/2/coadd-"
-            )
-            suffix_list.append("-80607-4xsubset2.fits")
-            truth_list.append(self.data_root / "VI_QSO_for_CNN_LBG.fits")
-
-            #### tile 80605 loa 1x depth
-            for subset in range(1, 5):
+            if "4x" in depths:
+                # QSO sample
                 prefix_list.append(
-                    "/global/cfs/cdirs/desi/spectro/redux/loa/tiles/1x_depth/80605/"
-                    + str(subset)
-                    + "/coadd-"
+                    "/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80605/1/coadd-"
                 )
-                suffix_list.append("-80605-1x_depth-" + str(subset) + ".fits")
+                suffix_list.append("-80605-4xsubset1.fits")
                 truth_list.append(self.data_root / "VI_QSO_for_CNN_LBG.fits")
 
-            #### tile 80607 loa 1x depth
-            for subset in range(1, 5):
                 prefix_list.append(
-                    "/global/cfs/cdirs/desi/spectro/redux/loa/tiles/1x_depth/80607/"
-                    + str(subset)
-                    + "/coadd-"
+                    "/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80607/1/coadd-"
                 )
-                suffix_list.append("-80607-1x_depth-" + str(subset) + ".fits")
+                suffix_list.append("-80607-4xsubset1.fits")
                 truth_list.append(self.data_root / "VI_QSO_for_CNN_LBG.fits")
+
+                prefix_list.append(
+                    "/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80607/2/coadd-"
+                )
+                suffix_list.append("-80607-4xsubset2.fits")
+                truth_list.append(self.data_root / "VI_QSO_for_CNN_LBG.fits")
+
+            if "1x" in depths:
+                #### tile 80605 loa 1x depth
+                for subset in range(1, 5):
+                    prefix_list.append(
+                        "/global/cfs/cdirs/desi/spectro/redux/loa/tiles/1x_depth/80605/"
+                        + str(subset)
+                        + "/coadd-"
+                    )
+                    suffix_list.append("-80605-1x_depth-" + str(subset) + ".fits")
+                    truth_list.append(self.data_root / "VI_QSO_for_CNN_LBG.fits")
+
+                #### tile 80607 loa 1x depth
+                for subset in range(1, 5):
+                    prefix_list.append(
+                        "/global/cfs/cdirs/desi/spectro/redux/loa/tiles/1x_depth/80607/"
+                        + str(subset)
+                        + "/coadd-"
+                    )
+                    suffix_list.append("-80607-1x_depth-" + str(subset) + ".fits")
+                    truth_list.append(self.data_root / "VI_QSO_for_CNN_LBG.fits")
 
         elif "Sim LBG" in sample:
             if "all" in sample:
@@ -1168,7 +1201,7 @@ class LBGIngestor:
                         do_zscore=do_zscore,
                         sigma_clip_level=sigma_clip_level,
                     )
-                    
+
                     if do_zscore:
                         new_flux = self.zscore_spectra(
                             new_flux, sigma_clip_level=sigma_clip_level
@@ -1384,29 +1417,3 @@ class LBGIngestor:
         tids = np.array(tids)
         h.write([tids], names=["TARGETID"], extname="METADATA")
         h.close()
-
-
-def import_data(config, lbg_ingestor, contam_ingestor):
-    """
-    From the configuration files and id files, import the necessary datasets into a
-    convenient DataFrame for processing.
-    """
-    ## request the VI sample
-    tids_vi, X_vi, Y_vi_large, z_vi = lbg_ingestor.request_sample(sample="VI")
-    tids_qso, X_qso, Y_qso, z_qso = contam_ingestor.request_sample(sample="QSO")
-    tids_elg, X_elg, Y_elg, z_elg = contam_ingestor.request_sample(sample="ELG")
-    # NOTE : co-add 6 does not exist, so the files are shown as not found.
-    ## if we do a label contraction
-    contract_labels = False
-    if contract_labels:
-        Y_vi = lbg_ingestor.reclassify(Y_vi_large)
-    else:
-        Y_vi = Y_vi_large
-
-    ## let's relabel the contaminants (for now, Y_qso and Y_elg are all NaN)
-    # first set all to 0
-    Y_qso = np.zeros((len(tids_qso), Y_vi.shape[1]))
-    # fill only on column index with spectra_type == "QSO"
-    Y_qso[:, lbg_ingestor.spectra_types.index("QSO")] = 1
-    Y_elg = np.zeros((len(tids_elg), Y_vi.shape[1]))
-    Y_elg[:, lbg_ingestor.spectra_types.index("ELG")] = 1
