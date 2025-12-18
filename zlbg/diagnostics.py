@@ -194,3 +194,44 @@ def get_label(network, statistic, width=0.1):
     }
 
     return labels.get(statistic, "")
+
+
+def evaluate_purity_efficiency(conf_lvl, conf_lvl_threshold, z_b, z_t, width=0.1):
+    """
+    Returns (efficiency, purity) for z_best matching
+    Efficiency = N_sel / N_total (acceptance rate)
+    Purity = N_good / N_sel (fraction with good redshift)
+    """
+    sel_cl = conf_lvl > conf_lvl_threshold
+
+    n_total = z_t.size
+    n_sel = np.sum(sel_cl)
+
+    if n_sel == 0:
+        return 0.0, 0.0
+
+    n_good = np.sum((np.abs(z_t[sel_cl] - z_b[sel_cl]) <= width))
+    efficiency = (n_sel / n_total) * 100.0
+    purity = (n_good / n_sel) * 100.0
+
+    return efficiency, purity
+
+
+def evaluate_purity_efficiency_LBG(conf_lvl, conf_lvl_threshold, is_lbg):
+    """
+    Returns (efficiency_LBG, purity_LBG) for true LBGs
+    Efficiency_LBG = N_lbg_cnn / N_lbg_vi (fraction of LBGs recovered)
+    Purity_LBG = N_lbg_cnn / N_cnn (fraction of accepted that are LBGs)
+    """
+    sel_cl = conf_lvl > conf_lvl_threshold
+
+    n_net = np.sum(sel_cl)
+    n_lbg_net = np.sum(is_lbg & sel_cl)
+    n_lbg_vi = np.sum(is_lbg)
+
+    if n_lbg_vi == 0 or n_net == 0:
+        return 0.0, 0.0
+
+    efficiency_LBG = (n_lbg_net / n_lbg_vi) * 100.0
+    purity_LBG = (n_lbg_net / n_net) * 100.0
+    return efficiency_LBG, purity_LBG

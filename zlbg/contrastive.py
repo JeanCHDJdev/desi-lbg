@@ -14,6 +14,7 @@ from tensorflow.keras.layers import (
     Conv1D,
     Lambda,
     GlobalAveragePooling1D,
+    GlobalMaxPooling1D,
     MaxPooling1D,
     Dropout,
     SpatialDropout1D,
@@ -57,17 +58,11 @@ class ContrastiveLearning:
         else:
             self.logger = logger
 
-    def cosine_similarity(self, z1, z2):
-        """
-        Compute cosine similarity between embeddings
-        Parameters:
-        z1, z2: [batch_size, embedding_dim]
-        """
-        z1_norm = tf.nn.l2_normalize(z1, axis=1)
-        z2_norm = tf.nn.l2_normalize(z2, axis=1)
-        return tf.reduce_sum(z1_norm * z2_norm, axis=1) / self.temperature
+    def cosine_similarity_matrix(self, z):
+        z = tf.math.l2_normalize(z, axis=1)
+        return tf.matmul(z, z, transpose_b=True) / self.temperature
 
-    def supcon_loss(self, embeddings, relationships):
+    def supcon_loss_old(self, embeddings, relationships):
         """
         SupCon loss using a relationships matrix with optional weights.
         Args:
@@ -105,6 +100,47 @@ class ContrastiveLearning:
 
         return loss
 
+    def supcon_loss(self, embeddings, relationships):
+        """
+        Weighted supervised contrastive loss.
+
+        Args:
+            embeddings: [B, D] embeddings (will be normalized)
+            relationships: [B, B] non-negative weights
+                        (0 = negative, >0 = positive strength)
+
+        Returns:
+            Scalar loss
+        """
+        B = tf.shape(embeddings)[0]
+        z = tf.math.l2_normalize(embeddings, axis=1)
+        sim = tf.matmul(z, z, transpose_b=True) / self.temperature
+
+        # mask self-similarity
+        mask = 1.0 - tf.eye(B)
+
+        # numerical stability
+        sim = (sim - tf.reduce_max(sim, axis=1, keepdims=True)) * mask
+
+        # log-softmax over non-self samples
+        exp_sim = tf.exp(sim)
+        log_prob = sim - tf.math.log(
+            tf.reduce_sum(exp_sim, axis=1, keepdims=True) + 1e-9
+        )
+
+        # apply relationship weights
+        rel = relationships * mask
+        rel_sum = tf.reduce_sum(rel, axis=1, keepdims=True)
+        rel = rel / (rel_sum + 1e-9)
+
+        loss_per_sample = -tf.reduce_sum(rel * log_prob, axis=1)
+
+        # ignore anchors with no positives
+        valid = tf.squeeze(rel_sum > 0)
+        loss = tf.reduce_mean(tf.boolean_mask(loss_per_sample, valid))
+
+        return loss
+
     def compute_relationships(self, labels, z, delta_z, sigma_z, weight_matrix=None):
         """
         Compute relationships matrix for a batch.
@@ -116,12 +152,12 @@ class ContrastiveLearning:
         Returns:
             [B, B] relationships matrix
         """
-        # shape: [B], dtype bool
         is_lbg = self.ingestor.which_type(labels, types=["LBG", "LBGEA", "LAE"])
+        is_lbg = tf.cast(is_lbg, tf.bool)
+
         labels = tf.reshape(labels, [-1, 1])  # [B, 1]
         base_rel = tf.cast(tf.equal(labels, tf.transpose(labels)), tf.float32)
 
-        # label class weighting between LBG samples
         if weight_matrix is not None:
             anchor_labels = tf.squeeze(labels, axis=1)
             positive_labels = tf.squeeze(tf.transpose(labels), axis=0)
@@ -129,7 +165,6 @@ class ContrastiveLearning:
             pairwise_weights = tf.gather(anchor_weights, positive_labels, axis=1)
             base_rel *= pairwise_weights
 
-        # redshift neighbor filtering
         if z is not None and (delta_z is not None or sigma_z is not None):
             # |z_i - z_j|
             z = tf.reshape(z, [-1, 1])
@@ -151,6 +186,12 @@ class ContrastiveLearning:
         # removing identity relationships
         self_mask = 1.0 - tf.eye(tf.shape(labels)[0])
         relationships = base_rel * self_mask
+
+        ## assert the relationship matrix is symmetric and square
+        # assert relationships.shape[0] == relationships.shape[1], "Relationships matrix must be square"
+        # diff = tf.reduce_max(tf.abs(relationships - tf.transpose(relationships)))
+        # assert diff < 1e-5, f"Relationships matrix must be symmetric (max diff = {diff})"
+
         return relationships
 
     def train(
@@ -214,6 +255,9 @@ class ContrastiveLearning:
             "val_loss": [],
         }
 
+        ## artificial model checkpointing for best validation loss
+        # to fallback on the best model after early stopping
+        best_weights = None
         best_val_loss = np.inf
         patience_counter = 0
 
@@ -227,7 +271,9 @@ class ContrastiveLearning:
         )
 
         if delta_z is not None and sigma_z is not None:
-            raise ValueError("Only one of delta_z or sigma_z should be provided.")
+            raise ValueError(
+                "Only None, or one of delta_z or sigma_z should be provided."
+            )
         elif verbosity:
             if delta_z is not None:
                 self.logger.info(
@@ -298,6 +344,7 @@ class ContrastiveLearning:
                 if val_loss < best_val_loss:
                     best_val_loss = val_loss
                     patience_counter = 0
+                    best_weights = self.model.get_weights()
                 else:
                     patience_counter += 1
                     if patience_counter >= early_stopping_patience:
@@ -319,9 +366,14 @@ class ContrastiveLearning:
                 if verbosity:
                     self.logger.info(f"Epoch {epoch+1} {key}: {mloss:.4f}")
 
+        if best_weights is not None:
+            self.model.set_weights(best_weights)
+            if verbosity:
+                self.logger.info(f"Restored best model (val_loss={best_val_loss:.4f})")
+
         return losses
 
-    def compute_validation_loss(self, x_val, y_val, z_val, kwargs, batch_size=256):
+    def compute_validation_loss(self, x_val, y_val, z_val, kwargs):
         """
         Compute validation loss over batches to avoid memory issues with large validation sets.
 
@@ -339,20 +391,27 @@ class ContrastiveLearning:
         delta_z = kwargs.get("delta_z", 0.1)
         sigma_z = kwargs.get("sigma_z", 0.05)
         weight_matrix = kwargs.get("weight_matrix", None)
+        batch_size = kwargs.get("batch_size", 256)
 
         n_samples = len(x_val)
         n_batches = (n_samples + batch_size - 1) // batch_size  # ceil division
 
         val_losses = []
 
+        permutation = self.rng.permutation(n_samples)
+
+        x_val_shuffled = x_val[permutation]
+        y_val_shuffled = y_val.numpy()[permutation]
+        z_val_shuffled = z_val[permutation]
+
         with tqdm(total=n_batches, desc="validation") as pbar:
             for i in range(n_batches):
                 start_idx = i * batch_size
                 end_idx = min((i + 1) * batch_size, n_samples)
 
-                batch_x = x_val[start_idx:end_idx]
-                batch_y = y_val[start_idx:end_idx]
-                batch_z = z_val[start_idx:end_idx]
+                batch_x = x_val_shuffled[start_idx:end_idx]
+                batch_y = y_val_shuffled[start_idx:end_idx]
+                batch_z = z_val_shuffled[start_idx:end_idx]
 
                 embeddings = self.model(batch_x, training=False)
                 batch_y = tf.cast(batch_y, tf.int32)
@@ -398,7 +457,7 @@ class ContrastiveLearning:
         )
 
 
-def twin_encoder(input_shape, reg_conv=2e-4, verbosity=False) -> Model:
+def twin_encoder(input_shape, reg_conv=1e-3, verbosity=False) -> Model:
     """
     Encoder model for contrastive learning with separate regularized branch for redshift.
     """
@@ -407,12 +466,12 @@ def twin_encoder(input_shape, reg_conv=2e-4, verbosity=False) -> Model:
 
     nlayers = 4
     nfilters_max = 100
-    filter_size = 10
+    filter_size = 10  # before: 10
     strides = 2
     for stage in range(nlayers):
         nfilters = 100
         X = Conv1D(
-            nfilters,
+            nfilters,  # before: nfilters
             filter_size,
             strides=strides,
             name=f"conv_{stage+1}",
@@ -423,15 +482,26 @@ def twin_encoder(input_shape, reg_conv=2e-4, verbosity=False) -> Model:
         X = Activation("relu")(X)
 
     X = Flatten()(X)
-    X = Dense(nfilters_max, activation="linear", name="fc_common")(X)
+    X = Dense(
+        nfilters_max,
+        activation="gelu",
+        name="fc_common",
+        kernel_regularizer=regularizers.l2(reg_conv),
+    )(X)
     X = BatchNormalization()(X)
     X = Activation("gelu", name="fc_activation")(X)
+    X = Dropout(0.3)(X)
 
-    h = Dense(256, activation=None, name="proj_fc1")(X)
-    h = BatchNormalization()(h)
-    h = Activation("gelu")(h)
+    # h = Dense(128, activation=None, name="proj_fc1", kernel_regularizer=regularizers.l2(reg_conv))(X)
+    # h = BatchNormalization()(h)
+    # h = Activation("gelu")(h)
 
-    embeddings = Dense(128, activation=None, name="proj_fc3")(h)
+    embeddings = Dense(
+        128,
+        activation=None,
+        name="proj_fc3",
+        kernel_regularizer=regularizers.l2(reg_conv),
+    )(X)
     embeddings = Lambda(lambda x: K.l2_normalize(x, axis=1), name="embeddings")(
         embeddings
     )
