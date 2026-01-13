@@ -105,37 +105,29 @@ class ContrastiveLearning:
         Weighted supervised contrastive loss.
 
         Args:
-            embeddings: [B, D] embeddings (will be normalized)
+            embeddings: [B, D] embeddings
             relationships: [B, B] non-negative weights
                         (0 = negative, >0 = positive strength)
 
         Returns:
             Scalar loss
         """
-        B = tf.shape(embeddings)[0]
+        batch_size = tf.shape(embeddings)[0]
         z = tf.math.l2_normalize(embeddings, axis=1)
         sim = tf.matmul(z, z, transpose_b=True) / self.temperature
 
-        # mask self-similarity
-        mask = 1.0 - tf.eye(B)
-
-        # numerical stability
+        mask = 1.0 - tf.eye(batch_size)
         sim = (sim - tf.reduce_max(sim, axis=1, keepdims=True)) * mask
 
-        # log-softmax over non-self samples
         exp_sim = tf.exp(sim)
         log_prob = sim - tf.math.log(
             tf.reduce_sum(exp_sim, axis=1, keepdims=True) + 1e-9
         )
-
-        # apply relationship weights
         rel = relationships * mask
         rel_sum = tf.reduce_sum(rel, axis=1, keepdims=True)
         rel = rel / (rel_sum + 1e-9)
 
         loss_per_sample = -tf.reduce_sum(rel * log_prob, axis=1)
-
-        # ignore anchors with no positives
         valid = tf.squeeze(rel_sum > 0)
         loss = tf.reduce_mean(tf.boolean_mask(loss_per_sample, valid))
 
@@ -457,21 +449,21 @@ class ContrastiveLearning:
         )
 
 
-def twin_encoder(input_shape, reg_conv=1e-3, verbosity=False) -> Model:
+def twin_encoder(input_shape, reg_conv=0, verbosity=False) -> Model:
     """
-    Encoder model for contrastive learning with separate regularized branch for redshift.
+    Encoder model for contrastive learning
     """
     X_input = Input(input_shape)
     X = X_input
 
     nlayers = 4
     nfilters_max = 100
-    filter_size = 10  # before: 10
+    filter_size = 10
     strides = 2
     for stage in range(nlayers):
         nfilters = 100
         X = Conv1D(
-            nfilters,  # before: nfilters
+            nfilters,
             filter_size,
             strides=strides,
             name=f"conv_{stage+1}",
@@ -484,17 +476,14 @@ def twin_encoder(input_shape, reg_conv=1e-3, verbosity=False) -> Model:
     X = Flatten()(X)
     X = Dense(
         nfilters_max,
-        activation="gelu",
+        activation="linear",
         name="fc_common",
-        kernel_regularizer=regularizers.l2(reg_conv),
     )(X)
     X = BatchNormalization()(X)
-    X = Activation("gelu", name="fc_activation")(X)
-    X = Dropout(0.3)(X)
+    X = Activation("relu", name="fc_activation")(X)
+    ## above is QuasarNET
 
-    # h = Dense(128, activation=None, name="proj_fc1", kernel_regularizer=regularizers.l2(reg_conv))(X)
-    # h = BatchNormalization()(h)
-    # h = Activation("gelu")(h)
+    X = Dropout(0.3)(X)
 
     embeddings = Dense(
         128,
@@ -512,6 +501,10 @@ def twin_encoder(input_shape, reg_conv=1e-3, verbosity=False) -> Model:
         model.summary()
 
     return model
+
+    # h = Dense(128, activation=None, name="proj_fc1", kernel_regularizer=regularizers.l2(reg_conv))(X)
+    # h = BatchNormalization()(h)
+    # h = Activation("gelu")(h)
 
 
 def similarity(model, x1, x2):

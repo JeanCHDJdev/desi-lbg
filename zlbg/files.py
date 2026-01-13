@@ -753,8 +753,6 @@ class LBGIngestor:
         for i, g in enumerate(self.spectra_types):
             print(f"number of {g}s: ", np.sum((Y[:, i] == 1)))
 
-        return
-
     def request_sample(self, sample="VI", depths=None):
         """
         Request a specific sample from the datasets.
@@ -1154,7 +1152,6 @@ class LBGIngestor:
         # tags and ids are kept on augmented spectra
         Y_lbg_aug = np.repeat(Y_no_contam, n_augment, axis=0)
         tids_lbg_aug = np.repeat(tids_no_contam, n_augment, axis=0)
-
         is_augmented = np.zeros(len(tids_no_contam) * n_augment, dtype=bool)
 
         for i in range(len(tids_no_contam)):
@@ -1210,27 +1207,27 @@ class LBGIngestor:
                     X_lbg_aug[spec_index, :] = new_flux
 
         ### now formulate the datasets back to include the contaminants as well
-        X_lbg_final = np.vstack((X_lbg_aug, X_contam))
-        z_lbg_final = np.concatenate((z_lbg_aug, z_contam))
-        Y_lbg_final = np.vstack((Y_lbg_aug, Y_contam))
-        tids_lbg_final = np.concatenate((tids_lbg_aug, tids_contam))
+        X_final = np.vstack((X_lbg_aug, X_contam))
+        z_final = np.concatenate((z_lbg_aug, z_contam))
+        Y_final = np.vstack((Y_lbg_aug, Y_contam))
+        tids_final = np.concatenate((tids_lbg_aug, tids_contam))
 
         ## recreate is_augmented to include the contaminants (non-augmented)
         is_augmented_final = np.concatenate(
             (is_augmented, np.zeros(len(tids_contam), dtype=bool))
         )
 
-        # shuffle for good measure if requested
+        # shuffle data if requested
         if shuffle:
-            shuffler = self.rng.permutation(len(tids_lbg_final))
+            shuffler = self.rng.permutation(len(tids_final))
 
             is_augmented_final = is_augmented_final[shuffler]
-            X_lbg_final = X_lbg_final[shuffler, :]
-            z_lbg_final = z_lbg_final[shuffler]
-            Y_lbg_final = Y_lbg_final[shuffler, :]
-            tids_lbg_final = tids_lbg_final[shuffler]
+            X_final = X_final[shuffler, :]
+            z_final = z_final[shuffler]
+            Y_final = Y_final[shuffler, :]
+            tids_final = tids_final[shuffler]
 
-        return X_lbg_final, Y_lbg_final, z_lbg_final, tids_lbg_final, is_augmented_final
+        return X_final, Y_final, z_final, tids_final, is_augmented_final
 
     def _resample_flux(self, all_wave, all_flux, target_wave):
         """
