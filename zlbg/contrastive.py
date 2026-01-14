@@ -62,44 +62,6 @@ class ContrastiveLearning:
         z = tf.math.l2_normalize(z, axis=1)
         return tf.matmul(z, z, transpose_b=True) / self.temperature
 
-    def supcon_loss_old(self, embeddings, relationships):
-        """
-        SupCon loss using a relationships matrix with optional weights.
-        Args:
-            embeddings: [B, D] normalized embeddings
-            relationships: [B, B] matrix indicating pairwise relationship strengths (0=neg, 1=pos)
-        Returns:
-            Scalar loss.
-        """
-        batch_size = tf.shape(embeddings)[0]
-        embeddings = tf.math.l2_normalize(embeddings, axis=1)
-
-        sim_matrix = (
-            tf.matmul(embeddings, embeddings, transpose_b=True) / self.temperature
-        )
-
-        # mask self-similarity
-        self_mask = 1.0 - tf.eye(batch_size)
-        sim_matrix_no_self = sim_matrix * self_mask
-
-        exp_sim = tf.exp(sim_matrix_no_self)
-        denom = tf.reduce_sum(exp_sim, axis=1, keepdims=True) + 1e-9
-        log_prob = sim_matrix - tf.math.log(denom)  # [B, B]
-
-        # apply relationships as pairwise weights
-        weighted_log_prob = -log_prob * relationships
-
-        num_positives = tf.reduce_sum(relationships, axis=1)  # [B]
-        loss_per_sample = tf.reduce_sum(weighted_log_prob, axis=1) / (
-            num_positives + 1e-9
-        )
-
-        # average only over samples with positives
-        n_pos_mask = tf.cast(num_positives > 0, tf.float32)
-        loss = tf.reduce_sum(loss_per_sample * n_pos_mask) / tf.reduce_sum(n_pos_mask)
-
-        return loss
-
     def supcon_loss(self, embeddings, relationships):
         """
         Weighted supervised contrastive loss.
@@ -107,7 +69,6 @@ class ContrastiveLearning:
         Args:
             embeddings: [B, D] embeddings
             relationships: [B, B] non-negative weights
-                        (0 = negative, >0 = positive strength)
 
         Returns:
             Scalar loss
@@ -121,13 +82,13 @@ class ContrastiveLearning:
 
         exp_sim = tf.exp(sim)
         log_prob = sim - tf.math.log(
-            tf.reduce_sum(exp_sim, axis=1, keepdims=True) + 1e-9
+            tf.reduce_sum(exp_sim, axis=1, keepdims=True) + 1e-15
         )
         rel = relationships * mask
         rel_sum = tf.reduce_sum(rel, axis=1, keepdims=True)
-        rel = rel / (rel_sum + 1e-9)
+        reln = rel / (rel_sum + 1e-15)
 
-        loss_per_sample = -tf.reduce_sum(rel * log_prob, axis=1)
+        loss_per_sample = -tf.reduce_sum(reln * log_prob, axis=1)
         valid = tf.squeeze(rel_sum > 0)
         loss = tf.reduce_mean(tf.boolean_mask(loss_per_sample, valid))
 

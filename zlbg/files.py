@@ -19,6 +19,8 @@ def get_base_dir() -> Path:
 def get_data_dir() -> Path:
     return get_base_dir() / "datasets"
 
+def get_figures_dir() -> Path:
+    return get_base_dir() / "figures"
 
 def get_model_directory(model_index: int) -> Path:
     assert isinstance(model_index, int), "model_index must be an integer"
