@@ -39,7 +39,7 @@ class LBGIngestor:
     def __init__(
         self,
         l_min=3600.0,
-        l_max=10000.0,
+        l_max=9800.0,
         dl=8,
         classification="VI_spectype",
         random_state=1,
@@ -52,7 +52,7 @@ class LBGIngestor:
         l_min : float
             Minimum wavelength for the wavelength grid. Default is 3600.0.
         l_max : float
-            Maximum wavelength for the wavelength grid. Default is 10000.0.
+            Maximum wavelength for the wavelength grid. Default is 9800.0.
         dl : float
             Wavelength bin size for the wavelength grid. Default is 8.0. (Angstroms)
         classification : str
@@ -372,11 +372,11 @@ class LBGIngestor:
         ivar_out = ivar_out[nonzero_weights]
 
         X_out = self.renormalize(X_out, ivar_out)
-        return X_out, np.where(nonzero_weights)[0]
+        return X_out, np.where(nonzero_weights)[0], ivar_out
 
     def read_data_desi(self, filename, truth=None, z_lim=2.1, verbose=False):
 
-        X, w = self.load_desi_coadd(filename)
+        X, w, ivar = self.load_desi_coadd(filename)
         with fitsio.FITS(filename) as h:
             tids = h["FIBERMAP"].read(columns=["TARGETID"])
 
@@ -399,6 +399,7 @@ class LBGIngestor:
             print(f"{len(in_truth) - np.sum(in_truth)} spectra not in truth.")
         tids = tids[in_truth]
         X = X[in_truth]
+        ivar = ivar[in_truth]
 
         # Making these dicts for easier access when we pass them off to labelize
         z_conf_dict = {t: z_conf[i] for i, t in enumerate(truth_tids)}
@@ -418,14 +419,14 @@ class LBGIngestor:
         else:
             Y = [[], [], [], [], [], []]
 
-        return tids, X, Y, z
+        return tids, X, Y, z, ivar
 
     def read_one_pixel_desi(self, prefix, suffix, pixel, truth=None):
 
         filename_spectra = prefix + str(pixel) + suffix
 
         if Path(filename_spectra).is_file():
-            tids_p, X_p, Y_p, z_p = self.read_data_desi(
+            tids_p, X_p, Y_p, z_p, ivar_p = self.read_data_desi(
                 filename=filename_spectra, truth=truth
             )
         else:
@@ -435,14 +436,15 @@ class LBGIngestor:
         X = np.array(X_p)
         Y = np.array(Y_p)
         z = np.array(z_p)
+        ivar = np.array(ivar_p)
 
-        return tids, X, Y, z
+        return tids, X, Y, z, ivar
 
     def read_pixels_desi(self, prefix, suffix, pixel_list, truth):
 
         one_pixel = False
         for pix in pixel_list:
-            tids_p, X_p, Y_p, z_p = self.read_one_pixel_desi(
+            tids_p, X_p, Y_p, z_p, ivar_p = self.read_one_pixel_desi(
                 prefix=prefix, suffix=suffix, pixel=pix, truth=truth
             )
             if not one_pixel:
@@ -450,14 +452,16 @@ class LBGIngestor:
                 X = np.array(X_p)
                 Y = np.array(Y_p)
                 z = np.array(z_p)
+                ivar = np.array(ivar_p)
                 one_pixel = True
             else:
                 tids = np.concatenate((tids_p, tids), axis=0)
                 X = np.concatenate((X_p, X), axis=0)
                 Y = np.concatenate((Y_p, Y), axis=0)
                 z = np.concatenate((z_p, z), axis=0)
+                ivar = np.concatenate((ivar_p, ivar), axis=0)
 
-        return tids, X, Y, z
+        return tids, X, Y, z, ivar
 
     def read_one_tile_desi(self, prefix, suffix, truth=None):
 
@@ -465,7 +469,7 @@ class LBGIngestor:
         for p in range(10):
             filename_spectra = prefix + str(p) + suffix
             if Path(filename_spectra).is_file():
-                tids_p, X_p, Y_p, z_p = self.read_data_desi(
+                tids_p, X_p, Y_p, z_p, ivar_p = self.read_data_desi(
                     filename=filename_spectra,
                     truth=truth,
                 )
@@ -477,33 +481,37 @@ class LBGIngestor:
                     X = np.array(X_p)
                     Y = np.array(Y_p)
                     z = np.array(z_p)
+                    ivar = np.array(ivar_p)
                     one_petal = 1
                 else:
                     tids = np.concatenate((tids_p, tids), axis=0)
                     X = np.concatenate((X_p, X), axis=0)
                     Y = np.concatenate((Y_p, Y), axis=0)
                     z = np.concatenate((z_p, z), axis=0)
+                    ivar = np.concatenate((ivar_p, ivar), axis=0)
 
-        return tids, X, Y, z
+        return tids, X, Y, z, ivar
 
     def read_tiles_desi(self, prefix_list, suffix_list, truth_list):
 
         one_tile = 0
         for p, s, t in zip(prefix_list, suffix_list, truth_list):
-            tids_p, X_p, Y_p, z_p = self.read_one_tile_desi(prefix=p, suffix=s, truth=t)
+            tids_p, X_p, Y_p, z_p, ivar_p = self.read_one_tile_desi(prefix=p, suffix=s, truth=t)
             if one_tile == 0:
                 tids = np.array(tids_p)
                 X = np.array(X_p)
                 Y = np.array(Y_p)
                 z = np.array(z_p)
+                ivar = np.array(ivar_p)
                 one_tile = 1
             else:
                 tids = np.concatenate((tids_p, tids), axis=0)
                 X = np.concatenate((X_p, X), axis=0)
                 Y = np.concatenate((Y_p, Y), axis=0)
                 z = np.concatenate((z_p, z), axis=0)
+                ivar = np.concatenate((ivar_p, ivar), axis=0)
 
-        return tids, X, Y, z
+        return tids, X, Y, z, ivar
 
     def which_type(self, Y, types):
         """
@@ -572,12 +580,24 @@ class LBGIngestor:
     def reset_rng(self, random_state):
         """
         Reset the random number generator with a new seed.
+        Parameters
+        ----------
+        random_state : int
+            The new seed for the random number generator.
         """
         self.rng = np.random.default_rng(random_state)
 
     def labelize(self, objclass, z, z_conf):
         """
         Labelize dataset as a one-hot encoding matrix based on the configured classification type.
+        Parameters
+        ----------
+        objclass : numpy.ndarray
+            Array of object classifications corresponding to each spectra.
+        z : numpy.ndarray
+            Array of redshifts corresponding to each spectra.
+        z_conf : numpy.ndarray
+            Array of confidence values corresponding to each spectra.
         """
         if self.classification is None:
             # hardcoded number of labels for shaping, doesnt matter really
@@ -987,7 +1007,7 @@ class LBGIngestor:
                 tids, X, Y, z = tids_even, X_even, Y_even, z_even
             elif tids_odd is not None:
                 tids, X, Y, z = tids_odd, X_odd, Y_odd, z_odd
-            return tids, X, Y, z
+            return tids, X, Y, z, np.ones_like(z)  # dummy ivar since we dont have it for the simulated LBGs
 
         return self.read_tiles_desi(prefix_list, suffix_list, truth_list)
 
@@ -1041,6 +1061,8 @@ class LBGIngestor:
         X,
         Y,
         z,
+        depth,
+        ivar,
         tids,
         templates,
         wl_template,
@@ -1050,6 +1072,7 @@ class LBGIngestor:
         shuffle=True,
         do_zscore=False,
         sigma_clip_level=None,
+        blend_window=50,
     ):
         """
         Augment the dataset by shifting the redshift of LBG spectra and completing
@@ -1065,6 +1088,10 @@ class LBGIngestor:
             Redshift array of shape (nsamples,).
         tids : np.ndarray
             TARGETID array of shape (nsamples,).
+        depth : np.ndarray
+            Observation depth array of shape (nsamples,).
+        ivar : np.ndarray
+            Inverse variance array of shape (nsamples, nwavelengths).
         templates : np.ndarray
             Template spectra array of shape (ntemplates, ntemplate_wavelengths).
         wl_template : np.ndarray
@@ -1094,6 +1121,8 @@ class LBGIngestor:
             Augmented TARGETID array.
         is_augmented : np.ndarray
             Boolean array indicating which samples are augmented (True) vs original (False).
+        depth_aug : np.ndarray
+            Augmented observation depth array.
         """
 
         if n_augment == 1:
@@ -1102,12 +1131,12 @@ class LBGIngestor:
                 X_zs = self.zscore_spectra(X, sigma_clip_level=sigma_clip_level)
             else:
                 X_zs = X
-            return X_zs, Y, z, tids, np.zeros(len(tids), dtype=bool)
+            return X_zs, Y, z, tids, np.zeros(len(tids), dtype=bool), depth
 
         #### here we do the data augmentation in redshift. The data augmentation is already done in noise / photometry by subsampling
         # exposures. Our goal here is to shift the local redshift of sources and complete the spectrum to match the wavelength coverage
         # of DESI. This augmentation is only done on the LBGs, LAEs, and LBGEAs. We complete the spectrum with templates on the wavelengths
-        # we do not have data for.
+        # we do not have data for, since they shift out of frame.
 
         # simple argument checks
         assert len(redshift_range) == 2, "redshift_range must be a tuple of length 2"
@@ -1129,15 +1158,16 @@ class LBGIngestor:
         # split the dataset into contaminants and non-contaminants as only the LBG spectra will be augmented
         is_lbg = self.which_type(Y, types=["LBG", "LAE", "LBGEA"])
         tids_no_contam = tids[is_lbg]
-
         X_no_contam = X[is_lbg]
         z_no_contam = z[is_lbg]
         Y_no_contam = Y[is_lbg]
+        depth_no_contam = depth[is_lbg]
         ## store the contaminants for later
         tids_contam = tids[~is_lbg]
         X_contam = X[~is_lbg]
         z_contam = z[~is_lbg]
         Y_contam = Y[~is_lbg]
+        depth_contam = depth[~is_lbg]
 
         # in order to compute average noise and amplitude in the window where we must prolongate the spectrum
         # we split up the wavelength range in n_windows windows
@@ -1154,6 +1184,7 @@ class LBGIngestor:
         # tags and ids are kept on augmented spectra
         Y_lbg_aug = np.repeat(Y_no_contam, n_augment, axis=0)
         tids_lbg_aug = np.repeat(tids_no_contam, n_augment, axis=0)
+        depth_lbg_aug = np.repeat(depth_no_contam, n_augment, axis=0)
         is_augmented = np.zeros(len(tids_no_contam) * n_augment, dtype=bool)
 
         for i in range(len(tids_no_contam)):
@@ -1161,9 +1192,7 @@ class LBGIngestor:
                 spec_index = i * n_augment + n
 
                 if n == 0:
-                    is_augmented[spec_index] = (
-                        False  # default value is false here anyway
-                    )
+                    is_augmented[spec_index] = False
                     X_lbg_aug[spec_index, :] = X_no_contam[i, :]
                     z_lbg_aug[spec_index] = z_no_contam[i]
 
@@ -1199,6 +1228,7 @@ class LBGIngestor:
                         lamb_rf=wl_template,
                         do_zscore=do_zscore,
                         sigma_clip_level=sigma_clip_level,
+                        blend_window=blend_window,
                     )
 
                     if do_zscore:
@@ -1213,6 +1243,7 @@ class LBGIngestor:
         z_final = np.concatenate((z_lbg_aug, z_contam))
         Y_final = np.vstack((Y_lbg_aug, Y_contam))
         tids_final = np.concatenate((tids_lbg_aug, tids_contam))
+        depths_final = np.concatenate((depth_lbg_aug, depth_contam))
 
         ## recreate is_augmented to include the contaminants (non-augmented)
         is_augmented_final = np.concatenate(
@@ -1228,8 +1259,9 @@ class LBGIngestor:
             z_final = z_final[shuffler]
             Y_final = Y_final[shuffler, :]
             tids_final = tids_final[shuffler]
+            depths_final = depths_final[shuffler]
 
-        return X_final, Y_final, z_final, tids_final, is_augmented_final
+        return X_final, Y_final, z_final, tids_final, is_augmented_final, depths_final
 
     def _resample_flux(self, all_wave, all_flux, target_wave):
         """
@@ -1325,7 +1357,6 @@ class LBGIngestor:
                 flux_orig, sigma_clip_level=sigma_clip_level
             )
 
-        # --- linear blending
         if blend_window > 0:
             if redshift_factor <= 1:
                 blend_start = wave_edge - blend_window

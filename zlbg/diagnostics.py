@@ -53,12 +53,13 @@ def plot_templates(
     templates = templates[:, mask_nan]
 
     plt.xlim(600, 2800.0)
-    plt.ylim(-0.04, 0.15)
+    plt.ylim(5e-3, 2)
     plt.xlabel("REST-FRAME WAVELENGTH [A]")
     plt.ylabel("FLUX [arbitrary units]")
     plt.title("LBG templates")
     plt.grid()
     plt.legend(loc="upper right", fontsize=12)
+    plt.yscale('log')
     plt.show()
 
     return templates, lamb_rf
@@ -164,14 +165,14 @@ def plot_pca_eigenvalues(lbg_ingestor, pca):
     plt.ylabel("Flux [arbitrary units]")
 
 
-def get_label(network, statistic, width=0.1):
+def get_label(net, statistic, metric_type='LBG', width=0.1):
     """
     Generate LaTeX labels for network performance statistics.
 
     Parameters:
     -----------
     network : str
-        Network name ('cnn' or 'zCon')
+        Network name ('cnn' or 'zlbg')
     statistic : str
         Statistic type ('efficiency', 'purity', or 'outlier_rate')
     width : float
@@ -181,49 +182,63 @@ def get_label(network, statistic, width=0.1):
     --------
     str : LaTeX formatted label
     """
-    net = network
-    if network.lower() == "cnn":
-        net = "CNN"
-    if network.lower() == "zcon":
-        net = "Zcon"
+    assert metric_type in ['LBG', 'dz'], "metric_type must be 'LBG' or 'dz'"
+    assert statistic in ['efficiency', 'purity', 'outlier_rate'], "statistic must be 'efficiency', 'purity', or 'outlier_rate'"
 
+    if metric_type == 'dz':
+        metric_type = 'Δz'
     labels = {
-        "efficiency": rf"$\epsilon_{{\rm {net}}}=\frac{{N^{{\rm LBG}}_{{\rm {net}}}}}{{N^{{\rm LBG}}_{{\rm VI}}}}$",
-        "purity": rf"$\pi_{{\rm {net}}}=\frac{{N^{{\rm LBG}}_{{\rm {net}}}}}{{N_{{\rm {net}}}}}$",
-        "outlier_rate": rf"$\eta_{{\rm {net}}}=\frac{{N^{{\rm LBG}}_{{|\Delta z|>{width}}}}}{{N^{{\rm LBG}}_{{\rm {net}}}}}$",
+        "efficiency": 
+            rf"$\varepsilon_{{\mathrm{{{net}}}}}"
+            rf"=\frac{{{{\rm N}}^{{\mathrm{{{metric_type}}}}}_{{\mathrm{{{net}}}}}}}"
+            rf"{{{{\rm N}}^{{\mathrm{{{metric_type}}}}}_{{\mathrm{{VI}}}}}}$",
+
+        "purity":
+            rf"$\pi_{{\mathrm{{{net}}}}}"
+            rf"=\frac{{{{\rm N}}^{{\mathrm{{{metric_type}}}}}_{{\mathrm{{{net}}}}}}}"
+            rf"{{{{\rm N}}_{{\mathrm{{{net}}}}}}}$",
+
+        "outlier_rate":
+            rf"$\eta_{{\mathrm{{{net}}}}}"
+            rf"=\frac{{{{\rm N}}^{{\mathrm{{LBG}}}}_{{|\Delta z|>{width}}}}}"
+            rf"{{{{\rm N}}^{{\mathrm{{{metric_type}}}}}_{{\mathrm{{{net}}}}}}}$",
     }
 
-    return labels.get(statistic, "")
+    return labels[statistic]
 
 
-def evaluate_purity_efficiency(conf_lvl, conf_lvl_threshold, z_b, z_t, width=0.1):
+def evaluate_purity_efficiency(sel_cl, z_b, z_t, is_lbg, width=0.1):
     """
     Returns (efficiency, purity) for z_best matching
-    Efficiency = N_sel / N_total (acceptance rate)
-    Purity = N_good / N_sel (fraction with good redshift)
     """
-    sel_cl = conf_lvl > conf_lvl_threshold
+    #sel_cl = conf_lvl > conf_lvl_threshold
 
-    n_total = z_t.size
-    n_sel = np.sum(sel_cl)
+    n_net = np.sum(sel_cl) # maybe is_lbg as well ?
+ 
+    if n_net == 0:
+        return 1, 1
 
-    if n_sel == 0:
-        return 0.0, 0.0
+    is_good_redshift = (np.abs(z_t[sel_cl] - z_b[sel_cl]) <= width) & is_lbg[sel_cl]
+    
+    n_lbg_good_redshift = np.sum(is_good_redshift)
+    n_lbg_vi = np.sum(is_lbg)
 
-    n_good = np.sum((np.abs(z_t[sel_cl] - z_b[sel_cl]) <= width))
-    efficiency = (n_sel / n_total) * 100.0
-    purity = (n_good / n_sel) * 100.0
+    # fraction of all samples that are selected
+    efficiency = (n_lbg_good_redshift / n_lbg_vi) * 100.0
+
+    # number of redshifts that are good among the selected ones
+    purity = (n_lbg_good_redshift / n_net) * 100.0
 
     return efficiency, purity
 
 
-def evaluate_purity_efficiency_LBG(conf_lvl, conf_lvl_threshold, is_lbg):
+def evaluate_purity_efficiency_LBG(sel_cl, is_lbg):
     """
     Returns (efficiency_LBG, purity_LBG) for true LBGs
     Efficiency_LBG = N_lbg_cnn / N_lbg_vi (fraction of LBGs recovered)
     Purity_LBG = N_lbg_cnn / N_cnn (fraction of accepted that are LBGs)
     """
-    sel_cl = conf_lvl > conf_lvl_threshold
+    #sel_cl = conf_lvl > conf_lvl_threshold
 
     n_net = np.sum(sel_cl)
     n_lbg_net = np.sum(is_lbg & sel_cl)
