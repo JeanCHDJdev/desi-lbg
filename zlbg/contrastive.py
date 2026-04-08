@@ -1,6 +1,5 @@
 import tensorflow as tf
 import numpy as np
-import zlbg.files as zfile
 import yaml
 import logging
 
@@ -25,12 +24,15 @@ from tensorflow.keras import regularizers
 from tensorflow.keras.optimizers import Adam
 from tensorflow.keras import backend as K
 
+import zlbg.files as zfile
+import zlbg.ingestor as zing
+
 
 class ContrastiveLearning:
     def __init__(
         self,
         model,
-        ingestor: zfile.LBGIngestor,
+        ingestor: zing.LBGIngestor,
         temperature=0.1,
         seed=123,
         logger=None,
@@ -395,7 +397,7 @@ class ContrastiveLearning:
         with open(config, "r") as f:
             config = yaml.safe_load(f)
 
-        ingestor = zfile.LBGIngestor(
+        ingestor = zing.LBGIngestor(
             l_min=config["ingestor"]["l_min"],
             l_max=config["ingestor"]["l_max"],
             dl=config["ingestor"]["dl"],
