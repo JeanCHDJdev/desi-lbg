@@ -20,8 +20,13 @@ dependencies = [
     "fitsio",
     "pandas",
     "astropy",
-    "scikit-learn"
+    "scikit-learn",
+    "joblib",
+    "pyyaml",
 ]
+
+[project.scripts]
+desi-lbg-train = "scripts.train:main"
 
 [project.optional-dependencies]
 dev = [
@@ -44,4 +49,4 @@ exclude = '''
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["zlbg"]
+include = ["zlbg", "scripts"]

@@ -1,8 +1,14 @@
 # data
-datasets**
+datasets/**
+data/**
 
 # models
-models**
+models/**
+models_outdated/**
+models_v2/**
+
+# figures
+figures/**
 
 # redrock
 rr**
