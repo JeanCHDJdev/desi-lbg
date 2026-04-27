@@ -1,0 +1,15 @@
+# Project Context
+
+Use the top level CLAUDE.md (one directory above) for global instructions. The following md context file is for the desi-lbg context.
+
+## Objective
+
+We are trying to build a new pipeline based on weighted supervised contrastive learning and compare to the performance of our previous network. The baseline training set is built in nb/1_training_set.ipynb. The test set is built in nb/2_test_set.ipynb
+
+## details
+
+- quasarNET and lbgNET are basically the same, lbgNET is simply quasarNET adapted to LBGs.
+- LBGs are divided into three subtypes (LBGa=LBG, LBGme=LBGEA, LBGse=LAE). 
+- For lbgNET, we augment the dataset in order to leverage contrastive weighting.
+- we use DESI spectra. These contain flux and inverse variance information.
+
