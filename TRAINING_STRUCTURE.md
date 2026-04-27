@@ -8,14 +8,16 @@ Use the installed script `desi-lbg-train` or `python -m zlbg.train`.
 ```text
 desi-lbg/
 ├── data/
-│   └── data_{number}/
-│       ├── data_train.parquet
-│       ├── data_val.parquet
-│       ├── data_test.parquet
-│       ├── data_ext_test.parquet
-│       ├── augmentation_config.yaml
-│       ├── ingestor_config.yaml
-│       └── ids_description.npz
+│   ├── data_{number}/
+│   │   ├── data_train.parquet
+│   │   ├── data_val.parquet
+│   │   ├── data_test.parquet
+│   │   ├── data_ext_test.parquet
+│   │   ├── augmentation_config.yaml
+│   │   ├── ingestor_config.yaml
+│   │   └── ids_description.npz
+|   └── data_fiducial/
+|       └── ...
 └── models/
     └── model_{number}/
         ├── zlbg/

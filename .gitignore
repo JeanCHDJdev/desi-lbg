@@ -1,14 +1,17 @@
 # data
-datasets/**
-data/**
+datasets**
+data**
 
 # models
-models/**
-models_outdated/**
-models_v2/**
+models**
+models_outdated**
+models_v2**
+
+# others
+zlbg/legacy**
 
 # figures
-figures/**
+figures**
 
 # redrock
 rr**
