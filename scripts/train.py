@@ -1,0 +1,551 @@
+"""Training entrypoints for lbgnet and contrastive zlbg runs.
+
+This module centralises the run-loop logic that previously lived in notebooks.
+It reuses saved zlbg parquet splits and applies the same shared training
+configuration variants to either backend while writing artefacts to the
+structured experiment layout under ``data/data_{n}`` and
+``models/model_{n}/{zlbg,lbgnet}``.
+
+Usage
+-----
+    python scripts/train.py --backend zlbg --model-index 0
+    python scripts/train.py --backend quasarnet --model-index 0 --data-number 1
+    python scripts/train.py --backend both --model-index 0 --nproc 8
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import logging
+import multiprocessing
+import os
+from pathlib import Path
+from typing import Any
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import tensorflow as tf
+import yaml
+
+import zlbg.characteristics as zchar
+import zlbg.contrastive as zcon
+import zlbg.files as zfile
+import zlbg.ingestor as zing
+import zlbg.training as ztrain
+
+from quasarnet.io_lbg import objective
+from quasarnet.models import QuasarNET, custom_loss
+
+
+DEFAULT_SHARED_TRAINING_CONFIGS: dict[str, dict[str, Any]] = {
+    "aug": {
+        "no_aug_train": False,
+        "no_aug_val": False,
+        "no_aug_test": True,
+        "mimic_vi_densities": False,
+        "mimic_vi_use_unique_tids": False,
+        "merge_val_with_train": False,
+        "random_state": 2048,
+    },
+    "aug_merge_val_with_train": {
+        "no_aug_train": False,
+        "no_aug_val": False,
+        "no_aug_test": False,
+        "mimic_vi_densities": False,
+        "mimic_vi_use_unique_tids": False,
+        "merge_val_with_train": True,
+        "random_state": 2048,
+    },
+    "no_aug_merge_val_with_train": {
+        "no_aug_train": True,
+        "no_aug_val": True,
+        "no_aug_test": True,
+        "mimic_vi_densities": False,
+        "mimic_vi_use_unique_tids": False,
+        "merge_val_with_train": True,
+        "random_state": 2048,
+    },
+    "no_aug_mimic_vi_merge_val_with_train": {
+        "no_aug_train": True,
+        "no_aug_val": True,
+        "no_aug_test": True,
+        "mimic_vi_densities": True,
+        "mimic_vi_use_unique_tids": False,
+        "merge_val_with_train": True,
+        "random_state": 2048,
+    },
+    "no_aug": {
+        "no_aug_train": True,
+        "no_aug_val": True,
+        "no_aug_test": True,
+        "mimic_vi_densities": False,
+        "mimic_vi_use_unique_tids": False,
+        "merge_val_with_train": False,
+        "random_state": 2048,
+    },
+}
+
+def get_logger(name: str, log_path: Path | None = None) -> logging.Logger:
+    """Create a logger with stream and optional file handlers."""
+    logger = logging.getLogger(name)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+
+    if logger.handlers:
+        return logger
+
+    formatter = logging.Formatter(
+        "%(asctime)s - %(levelname)s - %(name)s - %(message)s"
+    )
+    stream_handler = logging.StreamHandler()
+    stream_handler.setFormatter(formatter)
+    logger.addHandler(stream_handler)
+
+    if log_path is not None:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        file_handler = logging.FileHandler(log_path)
+        file_handler.setFormatter(formatter)
+        logger.addHandler(file_handler)
+
+    return logger
+
+def load_run_configs(config_path: Path | None = None) -> dict[str, dict[str, Any]]:
+    """Load shared run definitions from YAML or use the defaults."""
+    if config_path is None:
+        return copy.deepcopy(DEFAULT_SHARED_TRAINING_CONFIGS)
+
+    with open(config_path, "r", encoding="utf-8") as handle:
+        loaded = yaml.safe_load(handle) or {}
+
+    runs = loaded.get("runs", loaded)
+    if not isinstance(runs, dict) or not runs:
+        raise ValueError("Run configuration file must contain a non-empty mapping.")
+    return runs
+
+
+def filter_run_configs(
+    run_configs: dict[str, dict[str, Any]],
+    selected_runs: list[str] | None,
+) -> dict[str, dict[str, Any]]:
+    """Restrict the run mapping to an explicit subset."""
+    if not selected_runs:
+        return run_configs
+    missing = [name for name in selected_runs if name not in run_configs]
+    if missing:
+        raise ValueError(f"Unknown run names: {missing}")
+    return {name: copy.deepcopy(run_configs[name]) for name in selected_runs}
+
+
+def train_contrastive_runs(
+    model_index: int,
+    data_number: int | None,
+    run_configs: dict[str, dict[str, Any]],
+    overwrite: bool = False,
+) -> None:
+    """Train contrastive variants using the shared run definitions.
+
+    Both zlbg and lbgnet read from the **same** ``data/data_{n}`` parquet
+    splits and apply identical augmentation / resampling logic via
+    :func:`zlbg.files.make_trainset_qnet` so the training data is guaranteed
+    to be consistent across backends for a given run name.
+    """
+    experiment_paths = zfile.get_experiment_paths(model_index, data_number)
+    data_dir, base_config, base_ids_description = zfile.load_source_artifacts(data_number)
+    base_split_frames = zfile.load_saved_split_frames(data_dir)
+    zlbg_root = experiment_paths["zlbg_root"]
+    zlbg_root.mkdir(parents=True, exist_ok=True)
+
+    for run_name, shared_train_config in run_configs.items():
+        run_dir = zlbg_root / run_name
+        log_path = run_dir / "training.log"
+        run_logger = get_logger(f"zlbg.train.{model_index}.{run_name}", log_path)
+        run_logger.info("Starting zlbg contrastive run '%s'", run_name)
+        run_logger.info("Data directory: %s", data_dir)
+
+        backend_dir = run_dir / "backend"
+        training_dir = run_dir / "training"
+        model_path = backend_dir / "model.keras"
+        if model_path.exists() and not overwrite:
+            run_logger.info("Skipping %s -- %s already exists.", run_name, model_path)
+            continue
+
+        # -- prepare splits (same logic as lbgnet) --
+        ingestor = zing.create_ingestor_from_config(base_config["ingestor"])
+        df_train, df_val, df_test, split_metadata = zfile.make_trainset_qnet(
+            train_config=shared_train_config,
+            df_train=base_split_frames["train"],
+            df_val=base_split_frames["val"],
+            df_test=base_split_frames["test"],
+            ingestor=ingestor,
+        )
+        split_frames = {"train": df_train, "val": df_val, "test": df_test}
+        split_arrays = ztrain.build_split_arrays(
+            split_frames, ingestor=ingestor, contract_labels=False,
+        )
+
+        _, X_train, Y_train, z_train, _, _ = split_arrays["train"]
+        _, X_val, Y_val, z_val, _, _ = split_arrays["val"]
+        _, X_test, Y_test, z_test, _, _ = split_arrays["test"]
+
+        if len(X_train) == 0:
+            raise ValueError(f"Run {run_name} produced an empty training split.")
+
+        run_logger.info(
+            "Split sizes -- train: %d, val: %d, test: %d",
+            len(X_train), len(X_val), len(X_test),
+        )
+
+        merged_val = shared_train_config.get("merge_val_with_train", False)
+        has_val = len(X_val) > 0 and not merged_val
+
+        nbins = X_train.shape[1]
+        run_config = ztrain.build_contrastive_training_config(
+            base_config, shared_train_config,
+        )
+        run_config["split_metadata"] = split_metadata
+        run_config["backend_metadata"] = {
+            "experiment_index": model_index,
+            "data_dir": str(data_dir),
+            "model_root": str(experiment_paths["model_root"]),
+            "backend_root": str(zlbg_root),
+            "run_dir": str(run_dir),
+        }
+
+        train_config = run_config["train"]
+        zlbg_config = run_config["zlbg"]
+
+        encoder = zcon.twin_encoder(
+            input_shape=(nbins, 1),
+            reg_conv=zlbg_config.get("reg_conv", 0.0),
+            verbosity=True,
+        )
+        contrastive = zcon.ContrastiveLearning(
+            model=encoder,
+            ingestor=ingestor,
+            temperature=zlbg_config.get("temperature"),
+            seed=zlbg_config.get("seed"),
+            logger=run_logger,
+        )
+
+        x_train_input = ztrain.get_model_input_array(encoder, X_train)
+        x_val_input: np.ndarray | None = None
+        if has_val:
+            x_val_input = ztrain.get_model_input_array(encoder, X_val)
+
+        if not has_val:
+            run_logger.info("No validation set (merged into train). Training without validation.")
+        run_logger.info("zlbg config: %s", zlbg_config)
+        run_logger.info("train config: %s", {k: v for k, v in train_config.items() if k != 'weight_matrix'})
+        run_logger.info("Training contrastive encoder (%d bins)...", nbins)
+        losses = contrastive.train(
+            x=x_train_input,
+            y=Y_train,
+            z=z_train,
+            x_val=x_val_input,
+            y_val=Y_val if has_val else None,
+            z_val=z_val if has_val else None,
+            epochs=int(train_config.get("epochs", 30)), # 35
+            batch_size=int(train_config.get("batch_size", 512)), # 1024
+            learning_rate=float(train_config.get("learning_rate", 0.002)),
+            early_stopping_patience=int(
+                train_config.get("early_stopping_patience", 8)
+            ),
+            weight_matrix=train_config.get("weight_matrix"),
+            delta_z=train_config.get("delta_z"),
+            sigma_z=train_config.get("sigma_z"),
+            verbosity=True,
+            diagnostics_dir=run_dir / "figures" / "training",
+        )
+
+        # -- save artefacts --
+        backend_dir.mkdir(parents=True, exist_ok=True)
+        training_dir.mkdir(parents=True, exist_ok=True)
+        tf.keras.models.save_model(contrastive.model, model_path, overwrite=True)
+        np.savez(training_dir / "training_losses.npz", **losses)
+        zfile.save_yaml(run_config, training_dir / "training_config.yaml")
+        zfile.save_ids_description(
+            zfile.build_ids_description(base_ids_description, split_frames),
+            training_dir / "ids_description.npz",
+        )
+        data_info = ztrain.build_data_info(
+            data_dir, data_number, split_frames, shared_train_config, split_metadata,
+        )
+        zfile.save_yaml(data_info, training_dir / "data_info.yaml")
+        run_logger.info("Saved contrastive encoder to %s", model_path)
+
+        # -- diagnostic figures --
+        figures_dir = run_dir / "figures"
+        zchar.plot_training_summary(
+            split_frames=split_frames,
+            losses=losses,
+            run_name=f"zlbg / {run_name}",
+            save_path=figures_dir / "training_summary.png",
+        )
+        plt.close("all")
+        run_logger.info("Saved diagnostic figures to %s", figures_dir)
+
+        # -- downstream heads --
+        val_arrays = split_arrays["val"] if has_val else None
+        ztrain.train_knn_regressors(
+            model=contrastive.model,
+            ingestor=ingestor,
+            train_arrays=split_arrays["train"],
+            run_dir=run_dir / "redshifts",
+            run_logger=run_logger,
+        )
+        ztrain.train_embedding_classifier(
+            model=contrastive.model,
+            ingestor=ingestor,
+            train_arrays=split_arrays["train"],
+            val_arrays=val_arrays,
+            test_arrays=split_arrays["test"],
+            run_dir=run_dir / "classifier",
+            run_logger=run_logger,
+        )
+        run_logger.info("Finished zlbg contrastive run '%s'", run_name)
+
+
+def train_quasarnet_runs(
+    model_index: int,
+    data_number: int | None,
+    run_configs: dict[str, dict[str, Any]],
+    overwrite: bool = False,
+) -> None:
+    """Train lbgnet variants using the shared run definitions.
+
+    Uses the **same** ``make_trainset_qnet`` call as the contrastive loop to
+    guarantee identical training splits for a given run name and data number.
+    """
+    experiment_paths = zfile.get_experiment_paths(model_index, data_number)
+    data_dir, base_config, _ = zfile.load_source_artifacts(data_number)
+    base_split_frames = zfile.load_saved_split_frames(data_dir)
+    lbgnet_root = experiment_paths["lbgnet_root"]
+    lbgnet_root.mkdir(parents=True, exist_ok=True)
+
+    nb_boxes = int(base_config.get("quasarnet", {}).get("nb_boxes", 40))
+    qnet_epochs = int(base_config.get("quasarnet", {}).get("epochs", 20))
+    qnet_batch_size = int(base_config.get("quasarnet", {}).get("batch_size", 64))
+
+    for run_name, shared_train_config in run_configs.items():
+        run_dir = lbgnet_root / run_name
+        log_path = run_dir / "training.log"
+        run_logger = get_logger(f"zlbg.lbgnet.{model_index}.{run_name}", log_path)
+        run_logger.info("Starting lbgnet run '%s'", run_name)
+        run_logger.info("Data directory: %s", data_dir)
+
+        backend_dir = run_dir / "backend"
+        training_dir = run_dir / "training"
+        model_path = backend_dir / "quasarnet.keras"
+        if model_path.exists() and not overwrite:
+            run_logger.info("Skipping %s -- %s already exists.", run_name, model_path)
+            continue
+
+        # -- prepare splits (same logic as contrastive) --
+        run_ingestor = zing.create_ingestor_from_config(base_config["ingestor"])
+        run_lines = run_ingestor.lbg_lines
+        df_train, df_val, df_test, split_metadata = zfile.make_trainset_qnet(
+            train_config=shared_train_config,
+            df_train=base_split_frames["train"],
+            df_val=base_split_frames["val"],
+            df_test=base_split_frames["test"],
+            ingestor=run_ingestor,
+        )
+        split_frames = {"train": df_train, "val": df_val, "test": df_test}
+        split_arrays = ztrain.build_split_arrays(
+            split_frames, ingestor=run_ingestor, contract_labels=True,
+        )
+        ztrain.maybe_contract_ingestor(run_ingestor, contract_labels=True)
+
+        _, X_train, Y_train, z_train, _, _ = split_arrays["train"]
+        if len(X_train) == 0:
+            raise ValueError(f"Run {run_name} produced an empty training split.")
+
+        run_logger.info("Train size: %d spectra, %d bins", *X_train.shape[:2])
+
+        # -- build & train QuasarNET --
+        model = QuasarNET(
+            (X_train.shape[1], 1), nlines=len(run_lines), boxes=nb_boxes,
+        )
+        model.compile(
+            optimizer=tf.keras.optimizers.Adam(),
+            loss=[custom_loss] * len(run_lines),
+        )
+
+        objective_model, sample_weight = objective(
+            z_train, Y_train, lines=run_lines, nboxes=nb_boxes,
+        )
+        run_logger.info(
+            "quasarnet config: nb_boxes=%d, epochs=%d, batch_size=%d",
+            nb_boxes, qnet_epochs, qnet_batch_size,
+        )
+        run_logger.info(
+            "Training QuasarNET (epochs=%d, batch=%d)...", qnet_epochs, qnet_batch_size,
+        )
+        loss_history = model.fit(
+            X_train[:, :, None],
+            objective_model,
+            epochs=qnet_epochs,
+            batch_size=qnet_batch_size,
+            sample_weight=sample_weight,
+            verbose=1,
+        )
+
+        metadata = {
+            "backend": "lbgnet",
+            "experiment_index": model_index,
+            "data_dir": str(data_dir),
+            "model_root": str(experiment_paths["model_root"]),
+            "backend_root": str(lbgnet_root),
+            "run_name": run_name,
+            "shared_train_config": copy.deepcopy(shared_train_config),
+            "split_metadata": split_metadata,
+            "contract_labels": True,
+            "nb_boxes": nb_boxes,
+            "epochs": qnet_epochs,
+            "batch_size": qnet_batch_size,
+        }
+
+        backend_dir.mkdir(parents=True, exist_ok=True)
+        training_dir.mkdir(parents=True, exist_ok=True)
+        tf.keras.models.save_model(model, model_path, overwrite=True)
+        np.savez(backend_dir / "quasarnet_history.npz", **loss_history.history)
+        zfile.save_yaml(metadata, training_dir / "quasarnet_config.yaml")
+        data_info = ztrain.build_data_info(
+            data_dir, data_number, split_frames, shared_train_config, split_metadata,
+        )
+        zfile.save_yaml(data_info, training_dir / "data_info.yaml")
+
+        figures_dir = run_dir / "figures"
+        qnet_losses = {
+            "train_loss": loss_history.history.get("loss", []),
+        }
+        zchar.plot_training_summary(
+            split_frames=split_frames,
+            losses=qnet_losses,
+            run_name=f"lbgnet / {run_name}",
+            save_path=figures_dir / "training_summary.png",
+        )
+        plt.close("all")
+        run_logger.info("Finished lbgnet run '%s'", run_name)
+
+def build_parser() -> argparse.ArgumentParser:
+    """Create the CLI argument parser."""
+    parser = argparse.ArgumentParser(
+        description="Train lbgnet or zlbg variants from saved zlbg splits.",
+    )
+    parser.add_argument(
+        "--backend",
+        choices=["quasarnet", "zlbg", "both"],
+        required=True,
+        help="Which backend to train.",
+    )
+    parser.add_argument(
+        "--model-index",
+        type=int,
+        required=True,
+        help="Shared experiment index (models/model_{n}).",
+    )
+    parser.add_argument(
+        "--data-number",
+        type=int,
+        default=None,
+        help=(
+            "Data split index (data/data_{n}). "
+            "Omit to use the fiducial split (data/data_fiducial)."
+        ),
+    )
+    parser.add_argument(
+        "--run-name",
+        nargs="+",
+        dest="run_names",
+        default=None,
+        help=(
+            "Restrict training to one or more explicit run names "
+            "(space-separated, e.g. --run-name aug no_aug)."
+        ),
+    )
+    parser.add_argument(
+        "--training-config-file",
+        type=Path,
+        default=None,
+        help="Optional YAML file with shared run definitions.",
+    )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Overwrite existing artefacts instead of skipping completed runs.",
+    )
+    parser.add_argument(
+        "--nproc",
+        type=int,
+        default=None,
+        help=(
+            "Number of threads for TF inter/intra-op parallelism. "
+            "Defaults to system CPU count."
+        ),
+    )
+    parser.add_argument(
+        "--cpu",
+        action="store_true",
+        help="Force CPU-only execution (sets CUDA_VISIBLE_DEVICES=-1).",
+    )
+    return parser
+
+
+def configure_threading(nproc: int | None, cpu_only: bool = False) -> int:
+    """Set TensorFlow threading and return the effective thread count."""
+    if cpu_only:
+        os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
+    if nproc is None:
+        nproc = multiprocessing.cpu_count()
+    tf.config.threading.set_intra_op_parallelism_threads(nproc)
+    tf.config.threading.set_inter_op_parallelism_threads(nproc)
+    os.environ["OMP_NUM_THREADS"] = str(nproc)
+    return nproc
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    nproc = configure_threading(args.nproc, cpu_only=args.cpu)
+    root_logger = get_logger("zlbg.train")
+    root_logger.info(
+        "Backend: %s  |  model-index: %d  |  nproc: %d  |  cpu-only: %s",
+        args.backend, args.model_index, nproc, args.cpu,
+    )
+    if args.data_number is not None:
+        root_logger.info("Using data split: data/data_%d", args.data_number)
+    else:
+        root_logger.info("Using fiducial data split: data/data_fiducial")
+
+    run_configs = filter_run_configs(
+        load_run_configs(args.training_config_file),
+        args.run_names,
+    )
+    root_logger.info("Run configs: %s", list(run_configs.keys()))
+
+    if args.backend in {"zlbg", "both"}:
+        train_contrastive_runs(
+            model_index=args.model_index,
+            data_number=args.data_number,
+            run_configs=run_configs,
+            overwrite=args.overwrite,
+        )
+
+    if args.backend in {"quasarnet", "both"}:
+        train_quasarnet_runs(
+            model_index=args.model_index,
+            data_number=args.data_number,
+            run_configs=run_configs,
+            overwrite=args.overwrite,
+        )
+
+    root_logger.info("All runs completed.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

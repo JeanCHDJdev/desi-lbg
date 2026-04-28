@@ -11,5 +11,10 @@ We are trying to build a new pipeline based on weighted supervised contrastive l
 - quasarNET and lbgNET are basically the same, lbgNET is simply quasarNET adapted to LBGs.
 - LBGs are divided into three subtypes (LBGa=LBG, LBGme=LBGEA, LBGse=LAE). 
 - For lbgNET, we augment the dataset in order to leverage contrastive weighting.
-- we use DESI spectra. These contain flux and inverse variance information.
+- we use DESI spectra. These contain flux and inverse variance information, as well as depth.
+- "lbg-down" is the recommended env. If you encounter env related issues, let the user deal with it.
 
+
+## instructions
+
+Finish your replies by asking questions and directions to the user.
