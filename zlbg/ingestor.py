@@ -2,19 +2,53 @@
 Stores the LBG ingestor class.
 """
 
+import logging
+from pathlib import Path
+from typing import Any
+
 import numpy as np
 import pandas as pd
 import fitsio
 import astropy.io.fits as fits
 import tensorflow as tf
 import yaml
-
-from pathlib import Path
 from astropy.table import Table
 from scipy.interpolate import interp1d
 from astropy.stats import sigma_clip
 
-from zlbg.files import get_base_dir, get_data_dir
+from zlbg.files import get_datasets_dir
+from zlbg.constants import (
+    LBG_LIKE_TYPES,
+    CONTRACTED_SPECTRA_TYPES,
+    VI_SPECTYPE_TYPES,
+    VI_SPECTYPE_MAP,
+    VI_SPECTYPE_WITH_Z,
+    VI_CLASS_MAP,
+    VI_CLASS_WITH_Z,
+    LBG_LINES,
+    ABSORBER_IGM,
+    TEMPLATE_ID_TO_INDEX,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def create_ingestor_from_config(config: dict[str, Any]) -> "LBGIngestor":
+    """Construct an :class:`LBGIngestor` from an ingestor config dict.
+
+    Parameters
+    ----------
+    config : dict
+        Must contain ``l_min``, ``l_max``, ``dl``, and ``classification``.
+    """
+    return LBGIngestor(
+        l_min=config["l_min"],
+        l_max=config["l_max"],
+        dl=config["dl"],
+        classification=config["classification"],
+        random_state=config.get("random_state", 1),
+    )
+
 
 class LBGIngestor:
     """
@@ -55,43 +89,17 @@ class LBGIngestor:
         self.nbins_lin = int((self.l_max - self.l_min) / self.dl)
         self.wave = self.l_min + np.arange(self.nbins_lin) * self.dl
 
-        self.data_root = get_data_dir()
+        self.data_root = get_datasets_dir()
         self.classification = classification
 
         if self.classification == "VI_spectype":
-            self.spectra_types = [
-                "UNKNOWN",
-                "BAD",
-                "ELG",
-                "QSO",
-                "LBG",
-                "LBGEA",
-                "LAE",
-                "STAR",
-            ]
-            self.map_to_spectra_class = {
-                "GALAXY": "ELG",
-                "ELG": "ELG",
-                "QSO": "QSO",
-                "LBG": "LBG",
-                "LAE": "LAE",
-                "LBGEA": "LBGEA",
-                "STAR": "STAR",
-                "TBD": "UNKNOWN",
-                "NOISE": "BAD",
-                "WEAKCONT": "UNKNOWN",
-            }
-            self.with_z_crit = ["ELG", "GALAXY", "QSO", "LBG", "LAE", "LBGEA"]
+            self.spectra_types = VI_SPECTYPE_TYPES.copy()
+            self.map_to_spectra_class = VI_SPECTYPE_MAP.copy()
+            self.with_z_crit = VI_SPECTYPE_WITH_Z.copy()
         elif self.classification == "VI_CLASS":
-            self.spectra_types = ["UNKNOWN", "ELG", "QSO", "LBG", "BAD"]
-            self.map_to_spectra_class = {
-                "UNKNOWN": "UNKNOWN",
-                "ELG": "ELG",
-                "QSO": "QSO",
-                "LBG": "LBG",
-                "BAD": "BAD",
-            }
-            self.with_z_crit = ["ELG", "QSO", "LBG"]
+            self.spectra_types = CONTRACTED_SPECTRA_TYPES.copy()
+            self.map_to_spectra_class = VI_CLASS_MAP.copy()
+            self.with_z_crit = VI_CLASS_WITH_Z.copy()
         elif self.classification is None:
             self.spectra_types = None
             self.map_to_spectra_class = {}
@@ -102,74 +110,13 @@ class LBGIngestor:
         else:
             self.original_spectra_types = None
 
-        self.lbg_lines = [
-            "LYB",
-            "CIII(1175)",
-            "SiII(1190)",
-            "SiIII(1207)",
-            "LYA",
-            "LYA(em)",
-            "SiII(1260)",
-            "OI(1302)",
-            "SiII(1304)",
-            "CII(1335)",
-            "SiIV(1394)",
-            "SiIV(1403)",
-            "SiII(1527)",
-            "CIV(1548)",
-            "AlII(1671)",
-            "CIII(1909)",
-        ]
+        self.lbg_lines = LBG_LINES.copy()
 
-        self.absorber_IGM = {
-            "Halpha": 6562.8,
-            "OIII(5007)": 5006.843,  # change value compared to QuasarNet
-            "OIII(4959)": 4958.911,  # change value compared to QuasarNet
-            "Hbeta": 4862.68,
-            "OII(doublet)": 3726.032,
-            "MgI(2853)": 2852.96,
-            "MgII(2804)": 2803.5324,
-            "MgII(2796)": 2796.3511,
-            "FeII(2600)": 2600.1724835,
-            "FeII(2587)": 2586.6495659,
-            "MnII(2577)": 2576.877,
-            "FeII(2383)": 2382.7641781,
-            "FeII(2374)": 2374.4603294,
-            "FeII(2344)": 2344.2129601,
-            "CIII(1909)": 1908.734,
-            "AlIII(1863)": 1862.79113,
-            "AlIII(1855)": 1854.71829,
-            "AlII(1671)": 1670.7886,
-            "FeII(1608)": 1608.4511,
-            "CIV(1551)": 1550.77845,
-            "CIV(eff)": 1549.06,
-            "CIV(1548)": 1548.2049,
-            "SiII(1527)": 1526.70698,
-            "SiIV(1403)": 1402.77291,
-            "SiIV(1394)": 1393.76018,
-            "CII(1335)": 1334.5323,
-            "SiII(1304)": 1304.3702,
-            "OI(1302)": 1302.1685,
-            "SiII(1260)": 1260.4221,
-            "NV(1243)": 1242.804,
-            "NV(1239)": 1238.821,
-            "LYA(em)": 1217.5,  # LBG line partially absorbed
-            "LYA": 1215.67,
-            "SiIII(1207)": 1206.500,
-            "NI(1200)": 1200.0,
-            "SiII(1193)": 1193.2897,
-            "SiII(1190)": 1190.4158,
-            "CIII(1175)": 1175.0,  # to be updated with exact value....
-            "OI(1039)": 1039.230,
-            "OVI(1038)": 1037.613,
-            "OVI(1032)": 1031.912,
-            "LYB": 1025.72,
-        }
+        self.absorber_IGM = ABSORBER_IGM.copy()
+
         # from the templates reading, see diagnostics.py
         self.template_id_to_index = {
-            "LBG": [0],
-            "LBGEA": [1, 2],
-            "LAE": [3],
+            k: list(v) for k, v in TEMPLATE_ID_TO_INDEX.items()
         }
 
     def regrid(self, old_grid):
@@ -481,7 +428,9 @@ class LBGIngestor:
 
         one_tile = 0
         for p, s, t in zip(prefix_list, suffix_list, truth_list):
-            tids_p, X_p, Y_p, z_p, ivar_p = self.read_one_tile_desi(prefix=p, suffix=s, truth=t)
+            tids_p, X_p, Y_p, z_p, ivar_p = self.read_one_tile_desi(
+                prefix=p, suffix=s, truth=t
+            )
             if one_tile == 0:
                 tids = np.array(tids_p)
                 X = np.array(X_p)
@@ -554,12 +503,16 @@ class LBGIngestor:
 
         for index, label in enumerate(labels_array):
             if label not in label_to_index:
-                raise ValueError(f"Unknown label '{label}' for spectra types {spectra_types}")
+                raise ValueError(
+                    f"Unknown label '{label}' for spectra types {spectra_types}"
+                )
             one_hot[index, label_to_index[label]] = 1.0
 
         return one_hot
 
-    def contract_labels(self, Y: np.ndarray, update_ingestor: bool = False) -> np.ndarray:
+    def contract_labels(
+        self, Y: np.ndarray, update_ingestor: bool = False
+    ) -> np.ndarray:
         """Contract the full label matrix into the QuasarNET label set.
 
         Parameters
@@ -599,7 +552,7 @@ class LBGIngestor:
 
         if update_ingestor:
             self.classification = "VI_CLASS"
-            self.spectra_types = ["UNKNOWN", "ELG", "QSO", "LBG", "BAD"]
+            self.spectra_types = CONTRACTED_SPECTRA_TYPES.copy()
 
         return Y_contracted
 
@@ -828,7 +781,8 @@ class LBGIngestor:
         - "QSO": QSO sample from deep-fuji.
         - "Sim LBG": Simulated LBG sample (all, odd or even)
         - "t26_SUPRIME": Independent sample of LBGs from Tertiary 26 SUPRIME selection.
-        - "XMM": Independent sample of LBGs from XMM field tertiary 15 (NOTE: redshift defintion is different).
+        - "XMM": Independent sample of LBGs from XMM field tertiary 15
+        (NOTE: redshift defintion is different for XMM).
 
         Parameters
         ----------
@@ -856,7 +810,7 @@ class LBGIngestor:
             assert len(depths) > 0, "No depths specified"
             return depths
 
-        vi_dir = get_data_dir()
+        vi_dir = get_datasets_dir()
 
         prefix_list = []
         suffix_list = []
@@ -1051,7 +1005,13 @@ class LBGIngestor:
                 tids, X, Y, z = tids_even, X_even, Y_even, z_even
             elif tids_odd is not None:
                 tids, X, Y, z = tids_odd, X_odd, Y_odd, z_odd
-            return tids, X, Y, z, np.ones_like(z)  # dummy ivar since we dont have it for the simulated LBGs
+            return (
+                tids,
+                X,
+                Y,
+                z,
+                np.ones_like(z),
+            )  # dummy ivar since we dont have it for the simulated LBGs
 
         return self.read_tiles_desi(prefix_list, suffix_list, truth_list)
 
@@ -1117,10 +1077,31 @@ class LBGIngestor:
         do_zscore=False,
         sigma_clip_level=None,
         blend_window=50,
+        method: str = "legacy",
+        return_ivar: bool = False,
+        blue_cut_aug: float | None = None,
+        ivar_floor: float = 1e-6,
     ):
         """
         Augment the dataset by shifting the redshift of LBG spectra and completing
         missing wavelength coverage using templates.
+
+        The ``method`` argument selects between augmentation backends:
+
+        - ``"legacy"`` (default): the original window-based augmentation kept for
+          backward compatibility. ``ivar``, ``return_ivar``, ``blue_cut_aug``, and
+          ``ivar_floor`` are ignored.
+        - ``"ivar"``: ivar-aware augmentation. Per-pixel synthetic noise in the
+          template-fill region is drawn with a shape proportional to
+          ``1 / sqrt(ivar)`` (anchored per spectrum to the spectrum's empirical
+          noise via a MAD estimator), template amplitude is fit by ivar-weighted
+          least squares on the edge window, and an optional sharp blue-edge
+          cutoff (``blue_cut_aug``, in Angstroms) zeros augmented pixels below
+          that wavelength along with their ivar.
+
+        When ``return_ivar=True`` the call returns the per-row ivar array as a
+        seventh element of the tuple. The default 6-tuple return is preserved
+        for backward compatibility.
 
         Parameters
         ----------
@@ -1169,13 +1150,42 @@ class LBGIngestor:
             Augmented observation depth array.
         """
 
+        if method == "ivar":
+            return self._augment_dataset_ivar(
+                X=X,
+                Y=Y,
+                z=z,
+                depth=depth,
+                ivar=ivar,
+                tids=tids,
+                templates=templates,
+                wl_template=wl_template,
+                redshift_range=redshift_range,
+                n_augment=n_augment,
+                shuffle=shuffle,
+                do_zscore=do_zscore,
+                sigma_clip_level=sigma_clip_level,
+                blend_window=blend_window,
+                blue_cut_aug=blue_cut_aug,
+                ivar_floor=ivar_floor,
+                return_ivar=return_ivar,
+            )
+        if method != "legacy":
+            raise ValueError(
+                f"Unknown augmentation method '{method}'. "
+                "Expected one of: 'legacy', 'ivar'."
+            )
+
         if n_augment == 1:
             ## z-score dataset if needed
             if do_zscore:
                 X_zs = self.zscore_spectra(X, sigma_clip_level=sigma_clip_level)
             else:
                 X_zs = X
-            return X_zs, Y, z, tids, np.zeros(len(tids), dtype=bool), depth
+            base = (X_zs, Y, z, tids, np.zeros(len(tids), dtype=bool), depth)
+            if return_ivar:
+                return (*base, ivar)
+            return base
 
         #### here we do the data augmentation in redshift. The data augmentation is already done in noise / photometry by subsampling
         # exposures. Our goal here is to shift the local redshift of sources and complete the spectrum to match the wavelength coverage
@@ -1304,6 +1314,11 @@ class LBGIngestor:
             Y_final = Y_final[shuffler, :]
             tids_final = tids_final[shuffler]
             depths_final = depths_final[shuffler]
+
+        if return_ivar:
+            raise ValueError(
+                "return_ivar=True is only supported for method='ivar'."
+            )
 
         return X_final, Y_final, z_final, tids_final, is_augmented_final, depths_final
 
@@ -1438,6 +1453,334 @@ class LBGIngestor:
             combined_flux = np.concatenate((flux_to_add, flux_orig))
 
         return self._resample_flux(combined_wave, combined_flux, wave_orig)
+
+    # ------------------------------------------------------------------
+    # ivar-aware augmentation (new method)
+    # ------------------------------------------------------------------
+
+    def _empirical_pixel_sigma(self, flux: np.ndarray) -> float:
+        """Estimate per-pixel noise std of a 1D spectrum from neighbour diffs.
+
+        Uses the MAD of first differences, scaled to match a Gaussian std:
+        ``sigma ~= MAD(diff) / (sqrt(2) * 0.6745)``. This is robust to
+        moderate outliers (sky-line residuals, cosmics) and to broad spectral
+        features since they vary slowly compared to noise.
+
+        Parameters
+        ----------
+        flux : np.ndarray
+            1D flux array.
+
+        Returns
+        -------
+        float
+            Estimated per-pixel noise std (in the same units as ``flux``).
+        """
+        diff = np.diff(flux)
+        if diff.size == 0:
+            return 0.0
+        mad = np.median(np.abs(diff - np.median(diff)))
+        return float(mad / (np.sqrt(2.0) * 0.6745) + 1e-30)
+
+    def _augment_redshift_ivar(
+        self,
+        flux_orig: np.ndarray,
+        ivar_orig: np.ndarray,
+        spec_template: np.ndarray,
+        wl_template: np.ndarray,
+        z_old: float,
+        z_new: float,
+        blend_window: float,
+        ivar_floor: float,
+        blue_cut_aug: float | None = None,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Redshift-shift one spectrum and fill the gap using ivar-aware noise.
+
+        DESI per-pixel noise is set by the detector at fixed observed
+        wavelength, so we treat ``ivar_orig`` (on ``self.wave``) as the
+        observed-wavelength noise envelope for both the shifted and the
+        synthesised regions. Template amplitude is fit by ivar-weighted least
+        squares on the seam edge window, and synthesised pixels receive
+        Gaussian noise with std ``empirical_sigma * sqrt(median(ivar) / ivar)``
+        so the relative pixel-noise shape follows ``1 / sqrt(ivar)``.
+
+        Parameters
+        ----------
+        flux_orig : np.ndarray
+            Input flux on ``self.wave``.
+        ivar_orig : np.ndarray
+            Input ivar on ``self.wave``.
+        spec_template : np.ndarray
+            Template flux on ``wl_template`` (rest-frame).
+        wl_template : np.ndarray
+            Rest-frame wavelength grid of the template.
+        z_old, z_new : float
+            Source redshift before / after the augmentation.
+        blend_window : float
+            Width (in Angstroms) of the cosine blend at the seam.
+        ivar_floor : float
+            Minimum ivar to use when computing per-pixel sigma (avoids
+            division by zero or runaway noise on masked pixels).
+
+        Returns
+        -------
+        new_flux : np.ndarray
+            Augmented flux on ``self.wave``.
+        new_ivar : np.ndarray
+            Synthetic ivar for the augmented spectrum (kept equal to
+            ``ivar_orig`` in this model since the detector noise envelope is
+            anchored to observed wavelength).
+        """
+        wave = self.wave
+        redshift_factor = (1.0 + z_new) / (1.0 + z_old)
+        new_wave = wave * redshift_factor
+
+        # Keep the *unmodified* observed-frame ivar for the noise envelope:
+        # it tells us the detector noise level at each observed wavelength
+        # (camera edges, sky lines), which is what we want for any pixel that
+        # ends up filled by the template after the shift.
+        ivar_for_noise = ivar_orig
+
+        # Optional pre-shift blue cut: zero flux+ivar on the *original* below
+        # the cutoff so that, after shifting, those pixels behave like
+        # "no observation" (and get filled by the template, not by a
+        # deterministic zero block that PCA could latch onto).
+        if blue_cut_aug is not None:
+            pre_cut = wave < blue_cut_aug
+            if np.any(pre_cut):
+                flux_orig = np.where(pre_cut, 0.0, flux_orig)
+                ivar_orig = np.where(pre_cut, 0.0, ivar_orig)
+
+        # Map shifted-and-resampled flux/ivar onto the target observed grid.
+        # Validity is defined from the shifted ivar so that "outside the
+        # shifted grid" and "below the pre-cut" collapse into a single
+        # "no observation" notion.
+        shifted_flux = np.interp(wave, new_wave, flux_orig, left=0.0, right=0.0)
+        shifted_ivar = np.interp(wave, new_wave, ivar_orig, left=0.0, right=0.0)
+        valid_obs = shifted_ivar > 0.0
+
+        template_obs = np.interp(
+            wave,
+            wl_template * (1.0 + z_new),
+            spec_template,
+            left=0.0,
+            right=0.0,
+        )
+
+        # ivar-weighted least-squares amplitude fit on the edge / seam region.
+        # We fit only inside the overlap so the template matches the spectrum.
+        if redshift_factor <= 1.0:
+            seam = np.max(new_wave)
+            edge_mask = (
+                valid_obs & (wave >= seam - max(blend_window, 1.0)) & (wave <= seam)
+            )
+        else:
+            seam = np.min(new_wave)
+            edge_mask = (
+                valid_obs & (wave >= seam) & (wave <= seam + max(blend_window, 1.0))
+            )
+
+        # ivar-weighted least-squares amplitude on the seam edge window.
+        # ``shifted_flux`` is finite everywhere (np.interp returns 0 outside),
+        # so no NaN-safety dance is needed; weights restrict the fit to the
+        # observed/overlap region.
+        weights = np.where(edge_mask, np.maximum(shifted_ivar, 0.0), 0.0)
+        denom = float(np.sum(weights * template_obs ** 2))
+        if denom > 0.0:
+            scale = float(np.sum(weights * shifted_flux * template_obs) / denom)
+            if not np.isfinite(scale):
+                scale = 1.0
+        else:
+            scale = 1.0
+        template_obs = template_obs * scale
+
+        # Per-pixel noise envelope: shape ~ 1/sqrt(ivar), anchored to the
+        # empirical pixel-noise of this spectrum. We use the *original* (pre-
+        # cut, unshifted) ivar evaluated on the observed grid: this is the
+        # detector noise level at each observed wavelength, which is the
+        # right envelope for both observed and template-filled pixels. We
+        # cap the inflation ratio so isolated tiny-ivar pixels (sky lines,
+        # chip gaps) don't produce huge spikes.
+        emp_sigma = self._empirical_pixel_sigma(flux_orig)
+        med_ivar = float(np.median(np.maximum(ivar_for_noise, ivar_floor)))
+        # Cap noise at 5x the median empirical sigma per pixel.
+        max_inflation_sq = 25.0
+        ivar_safe = np.maximum(ivar_for_noise, med_ivar / max_inflation_sq)
+        sigma_pix = emp_sigma * np.sqrt(med_ivar / ivar_safe)
+        noise = self.rng.normal(0.0, 1.0, size=wave.shape) * sigma_pix
+
+        # Combine: observed where valid, else (template + noise). Cosine blend
+        # in the seam window for the side that has both contributions.
+        new_flux = np.where(valid_obs, shifted_flux, template_obs + noise)
+
+        if blend_window > 0.0:
+            if redshift_factor <= 1.0:
+                blend_lo, blend_hi = seam - blend_window, seam
+            else:
+                blend_lo, blend_hi = seam, seam + blend_window
+            blend_mask = valid_obs & (wave >= blend_lo) & (wave <= blend_hi)
+            if np.any(blend_mask):
+                t = (wave[blend_mask] - blend_lo) / (blend_hi - blend_lo)
+                if redshift_factor <= 1.0:
+                    # near upper edge: weight observed -> template as we
+                    # approach the seam.
+                    w_obs = 0.5 * (1.0 + np.cos(np.pi * t))
+                else:
+                    w_obs = 0.5 * (1.0 - np.cos(np.pi * t))
+                new_flux[blend_mask] = (
+                    w_obs * shifted_flux[blend_mask]
+                    + (1.0 - w_obs) * (template_obs[blend_mask] + noise[blend_mask])
+                )
+
+        # Final guard: any residual non-finite value collapses to 0 rather
+        # than poisoning downstream consumers (PCA, network training).
+        if not np.all(np.isfinite(new_flux)):
+            new_flux = np.nan_to_num(new_flux, nan=0.0, posinf=0.0, neginf=0.0)
+
+        # Return the ivar that matches the noise actually present in the
+        # augmented spectrum: the same envelope used to inject noise into the
+        # template-filled region (anchored to observed-frame ivar). This way
+        # the diagnostic envelope is well-defined across the full grid and
+        # below the blue cut.
+        new_ivar = 1.0 / np.maximum(sigma_pix ** 2, 1e-30)
+        return new_flux, new_ivar
+
+    def _augment_dataset_ivar(
+        self,
+        X,
+        Y,
+        z,
+        depth,
+        ivar,
+        tids,
+        templates,
+        wl_template,
+        redshift_range=(2.0, 4.5),
+        n_augment=2,
+        shuffle=True,
+        do_zscore=False,
+        sigma_clip_level=None,
+        blend_window=50.0,
+        blue_cut_aug: float | None = None,
+        ivar_floor: float = 1e-6,
+        return_ivar: bool = False,
+    ):
+        """ivar-aware augmentation backend. See :meth:`augment_dataset`."""
+        assert (
+            len(redshift_range) == 2 and redshift_range[0] < redshift_range[1]
+        ), "redshift_range must be (z_min, z_max) with z_min < z_max"
+        assert n_augment >= 1, "n_augment must be >= 1"
+        assert (
+            len(wl_template) == templates.shape[1]
+        ), "wl_template must match templates data shape"
+        assert ivar is not None and ivar.shape == X.shape, (
+            "ivar must be supplied with the same shape as X for method='ivar'"
+        )
+
+        if n_augment == 1:
+            X_out = (
+                self.zscore_spectra(X, sigma_clip_level=sigma_clip_level)
+                if do_zscore
+                else X
+            )
+            base = (X_out, Y, z, tids, np.zeros(len(tids), dtype=bool), depth)
+            if return_ivar:
+                return (*base, ivar)
+            return base
+
+        is_lbg = self.which_type(Y, types=["LBG", "LAE", "LBGEA"])
+        # LBG-like rows are augmented; contaminants are passed through.
+        idx_lbg = np.flatnonzero(is_lbg)
+        n_lbg = idx_lbg.size
+
+        n_total_lbg = n_lbg * n_augment
+        X_lbg_out = np.zeros((n_total_lbg, X.shape[1]), dtype=X.dtype)
+        ivar_lbg_out = np.zeros_like(X_lbg_out)
+        z_lbg_out = np.zeros(n_total_lbg, dtype=float)
+        Y_lbg_out = np.repeat(Y[idx_lbg], n_augment, axis=0)
+        tids_lbg_out = np.repeat(tids[idx_lbg], n_augment, axis=0)
+        depth_lbg_out = np.repeat(depth[idx_lbg], n_augment, axis=0)
+        is_aug = np.zeros(n_total_lbg, dtype=bool)
+
+        z_draw = self.rng.uniform(
+            redshift_range[0], redshift_range[1], size=n_total_lbg
+        )
+
+        for i, src in enumerate(idx_lbg):
+            spec_type = self.spectra_types[int(np.argmax(Y[src]))]
+            assert spec_type in ("LBG", "LAE", "LBGEA")
+            for n in range(n_augment):
+                k = i * n_augment + n
+                if n == 0:
+                    is_aug[k] = False
+                    X_lbg_out[k] = X[src]
+                    ivar_lbg_out[k] = ivar[src]
+                    z_lbg_out[k] = z[src]
+                    continue
+                is_aug[k] = True
+                z_lbg_out[k] = z_draw[k]
+                template = templates[
+                    self.rng.choice(self.template_id_to_index[spec_type])
+                ]
+                new_flux, new_ivar = self._augment_redshift_ivar(
+                    flux_orig=X[src],
+                    ivar_orig=ivar[src],
+                    spec_template=template,
+                    wl_template=wl_template,
+                    z_old=float(z[src]),
+                    z_new=float(z_draw[k]),
+                    blend_window=blend_window,
+                    ivar_floor=ivar_floor,
+                    blue_cut_aug=blue_cut_aug,
+                )
+                X_lbg_out[k] = new_flux
+                ivar_lbg_out[k] = new_ivar
+
+        # Reassemble with contaminants.
+        idx_contam = np.flatnonzero(~is_lbg)
+        X_final = np.vstack((X_lbg_out, X[idx_contam]))
+        ivar_final = np.vstack((ivar_lbg_out, ivar[idx_contam]))
+        z_final = np.concatenate((z_lbg_out, z[idx_contam]))
+        Y_final = np.vstack((Y_lbg_out, Y[idx_contam]))
+        tids_final = np.concatenate((tids_lbg_out, tids[idx_contam]))
+        depth_final = np.concatenate((depth_lbg_out, depth[idx_contam]))
+        is_aug_final = np.concatenate(
+            (is_aug, np.zeros(idx_contam.size, dtype=bool))
+        )
+
+        if do_zscore:
+            X_final = self.zscore_spectra(
+                X_final, sigma_clip_level=sigma_clip_level
+            )
+
+        if shuffle:
+            order = self.rng.permutation(len(tids_final))
+            X_final = X_final[order]
+            ivar_final = ivar_final[order]
+            z_final = z_final[order]
+            Y_final = Y_final[order]
+            tids_final = tids_final[order]
+            depth_final = depth_final[order]
+            is_aug_final = is_aug_final[order]
+
+        if return_ivar:
+            return (
+                X_final,
+                Y_final,
+                z_final,
+                tids_final,
+                is_aug_final,
+                depth_final,
+                ivar_final,
+            )
+        return (
+            X_final,
+            Y_final,
+            z_final,
+            tids_final,
+            is_aug_final,
+            depth_final,
+        )
 
     def box_offset(self, z, line="LYA", nboxes=13):
         """ "

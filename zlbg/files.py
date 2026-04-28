@@ -2,58 +2,95 @@
 Store pathing utilities, such as fetching files in the repository.
 """
 
+import logging
+from pathlib import Path
+from typing import Any
+
 import numpy as np
 import pandas as pd
-import fitsio
-import astropy.io.fits as fits
 import tensorflow as tf
 import yaml
+from quasarnet.models import custom_loss
 
-from pathlib import Path
-from astropy.table import Table
-from scipy.interpolate import interp1d
-from astropy.stats import sigma_clip
+from zlbg.constants import (
+    LBG_LIKE_TYPES,
+    CONTAMINANT_TYPES,
+    CONTRACTED_SPECTRA_TYPES,
+)
 
-from quasarnet.models import QuasarNET, custom_loss
+logger = logging.getLogger(__name__)
 
 
 def get_base_dir() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
-def get_data_dir() -> Path:
+def get_datasets_dir() -> Path:
     return get_base_dir() / "datasets"
+
 
 def get_figures_dir() -> Path:
     return get_base_dir() / "figures"
 
-def get_model_directory(model_index: int) -> Path:
-    assert isinstance(model_index, int), "model_index must be an integer"
-    return get_base_dir() / "models" / f"contrastive_{model_index}"
+
+def solve_new_version() -> int:
+    """Determine the next available version number for saved splits."""
+    data_dir = get_base_dir() / "data"
+    existing_versions = []
+    for item in data_dir.iterdir():
+        if item.is_dir() and item.name.startswith("data_"):
+            try:
+                version_num = int(item.name.split("_")[1])
+                existing_versions.append(version_num)
+            except (IndexError, ValueError):
+                continue
+    return max(existing_versions, default=-1) + 1
 
 
-def get_redrock_dir() -> Path:
-    return get_data_dir() / "rr"
+def get_latest_version() -> int:
+    """Return the latest existing version number."""
+    latest = solve_new_version() - 1
+    if latest < 0:
+        raise FileNotFoundError("No existing data versions found.")
+    return latest
 
 
-def get_saved_split_paths(model_dir: Path) -> dict[str, Path]:
-    """Return the parquet paths for saved zlbg train/validation/test splits.
+def get_data_dirs(version: int | None) -> dict[str, Path]:
+    """Return the parquet paths for saved train/validation/test splits.
 
     Parameters
     ----------
-    model_dir : Path
-        Directory containing the saved model artifacts.
+    version : int | None
+        Version number of the dataset. If None, uses the latest existing version.
 
     Returns
     -------
     dict[str, Path]
         Mapping from split name to parquet file path.
     """
-    data_dir = model_dir / "data"
+    if version is None:
+        latest_version = get_latest_version()
+        print(
+            "No version specified, using the latest existing data version:",
+            latest_version,
+        )
+        data_dir = get_base_dir() / "data" / f"data_{latest_version}"
+        assert data_dir.exists(), (
+            f"Data directory {data_dir} does not exist. "
+            "Please create a new version by running the training notebook."
+        )
+    else:
+        data_dir = get_base_dir() / "data" / f"data_{version}"
+        if not data_dir.exists():
+            data_dir.mkdir(parents=True, exist_ok=True)
     return {
-        "train": data_dir / "zlbg_train.parquet",
-        "val": data_dir / "zlbg_val.parquet",
-        "test": data_dir / "zlbg_test.parquet",
+        "train": data_dir / "data_train.parquet",
+        "val": data_dir / "data_val.parquet",
+        "test": data_dir / "data_test.parquet",
+        "ids_description": data_dir / "ids_description.npz",
+        "ingestor": data_dir / "ingestor_config.yaml",
+        "augmentation_config": data_dir / "augmentation_config.yaml",
+        "ext_test": data_dir / "data_ext_test.parquet",
     }
 
 
@@ -84,9 +121,7 @@ def dataframe_to_split_arrays(
     required_columns = {"tids", "spectra", "gal_type", "z", "is_aug", "depth"}
     missing_columns = required_columns - set(df.columns)
     if missing_columns:
-        raise ValueError(
-            f"df is missing required columns: {sorted(missing_columns)}"
-        )
+        raise ValueError(f"df is missing required columns: {sorted(missing_columns)}")
 
     tids = df["tids"].to_numpy()
     X = np.asarray(df["spectra"].tolist(), dtype=float)
@@ -107,7 +142,10 @@ def load_saved_split(
     ingestor: "LBGIngestor | None" = None,
     contract_labels: bool = False,
     return_dataframe: bool = False,
-) -> pd.DataFrame | tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+) -> (
+    pd.DataFrame
+    | tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]
+):
     """Load a saved zlbg split from parquet.
 
     Parameters
@@ -140,6 +178,7 @@ def load_saved_split(
         contract_labels=contract_labels,
     )
 
+
 def save_qnet_model(directory, model, loss_history, metadata, overwrite=False):
     qnet_model_fname = directory / "quasarnet.keras"
     qnet_history_fname = directory / "quasarnet_history.npz"
@@ -160,11 +199,12 @@ def save_qnet_model(directory, model, loss_history, metadata, overwrite=False):
         print("Model already exists at", qnet_model_fname)
         print("Loading model from", qnet_model_fname)
         return load_qnet_model(qnet_dir=directory)
-        
+
+
 def load_qnet_model(qnet_dir):
     model = tf.keras.models.load_model(
         qnet_dir / "quasarnet.keras",
-        custom_objects={'custom_loss': custom_loss},
+        custom_objects={"custom_loss": custom_loss},
         safe_mode=False,
     )
     return model
@@ -192,6 +232,8 @@ def get_vi_lbg_like_contaminant_ratios(
         Dictionary containing the QSO and ELG ratios relative to LBG-like
         targets, plus the underlying unique counts.
     """
+    from zlbg.ingestor import LBGIngestor
+
     ## we can use defaults on l_min, l_max, dl since we only care about the ratios and not the spectra themselves
     vi_ingestor = LBGIngestor(
         classification="VI_spectype",
@@ -220,7 +262,9 @@ def get_vi_lbg_like_contaminant_ratios(
 
     n_qso = int(np.sum(is_qso_vi))
     n_elg = int(np.sum(is_elg_vi))
-    assert n_qso + n_elg + n_lbg_like == len(tids_vi_unique), "Miss-classified objects found in the VI sample."
+    assert n_qso + n_elg + n_lbg_like == len(
+        tids_vi_unique
+    ), "Miss-classified objects found in the VI sample."
     assert n_qso >= 0 and n_elg >= 0, "Negative counts found in the VI sample."
     return {
         "qso_to_lbg_like": n_qso / n_lbg_like,
@@ -232,25 +276,211 @@ def get_vi_lbg_like_contaminant_ratios(
     }
 
 
-def resample_training_to_vi_ratios(
-    df_train: pd.DataFrame,
-    random_state: int = 4,
-) -> tuple[pd.DataFrame, dict[str, float]]:
-    """Downsample QSO and ELG objects in a training DataFrame to match VI ratios.
-
-    Resampling is performed on unique TARGETIDs and all rows associated with the
-    selected TARGETIDs are kept in the returned DataFrame.
+def get_target_contaminant_counts(
+    n_lbg_like: int,
+    qso_to_lbg_like: float,
+    elg_to_lbg_like: float,
+) -> dict[str, int | float]:
+    """Convert contaminant-to-LBG-like ratios into integer target counts.
 
     Parameters
     ----------
-    df_train : pd.DataFrame
-        Training split containing at least ``tids`` and ``gal_type`` columns.
-    ingestor : LBGIngestor
-        Ingestor used to read the VI sample and provide class semantics.
-    depths : list[str] | None, optional
-        Optional VI depths forwarded to ``request_sample``.
+    n_lbg_like : int
+        Number of LBG-like reference objects.
+    qso_to_lbg_like : float
+        Desired QSO-to-LBG-like ratio.
+    elg_to_lbg_like : float
+        Desired ELG-to-LBG-like ratio.
+
+    Returns
+    -------
+    dict[str, int | float]
+        Integer target counts for QSOs and ELGs.
+    """
+    if n_lbg_like <= 0:
+        raise ValueError("n_lbg_like must be strictly positive.")
+    if qso_to_lbg_like < 0 or elg_to_lbg_like < 0:
+        raise ValueError("Contaminant ratios must be non-negative.")
+
+    n_qso_target = int(np.round(qso_to_lbg_like * n_lbg_like))
+    n_elg_target = int(np.round(elg_to_lbg_like * n_lbg_like))
+    return {
+        "n_lbg_like": int(n_lbg_like),
+        "n_qso_target": n_qso_target,
+        "n_elg_target": n_elg_target,
+        "qso_to_lbg_like": float(qso_to_lbg_like),
+        "elg_to_lbg_like": float(elg_to_lbg_like),
+    }
+
+
+def _select_resampled_subset(
+    df: pd.DataFrame,
+    n_target: int,
+    rng: np.random.Generator,
+    use_unique_tids: bool,
+) -> pd.DataFrame:
+    """Select a resampled subset from a single-class candidate pool."""
+    if n_target < 0:
+        raise ValueError("n_target must be non-negative.")
+
+    if use_unique_tids:
+        candidate_df = df.drop_duplicates(subset="tids", keep="first").copy()
+        assert candidate_df[
+            "tids"
+        ].is_unique, "Candidate pool should be unique on tids."
+    else:
+        candidate_df = df.copy()
+
+    if n_target == 0:
+        return candidate_df.iloc[0:0].copy()
+    if n_target > len(candidate_df):
+        raise ValueError(
+            f"Requested {n_target} rows from a pool of {len(candidate_df)} candidates."
+        )
+
+    selected_indices = rng.choice(
+        candidate_df.index.to_numpy(), size=n_target, replace=False
+    )
+    selected_df = candidate_df.loc[np.sort(selected_indices)].copy()
+    if use_unique_tids:
+        assert selected_df[
+            "tids"
+        ].is_unique, "Selected subset should be unique on tids."
+    return selected_df
+
+
+def resample_df_to_match_contaminant_ratios(
+    df: pd.DataFrame,
+    qso_to_lbg_like: float,
+    elg_to_lbg_like: float,
+    random_state: int = 4,
+    use_unique_tids: bool = True,
+) -> tuple[pd.DataFrame, dict[str, float | int | bool | str]]:
+    """Resample QSO and ELG rows in a DataFrame to match target contaminant ratios.
+
+    LBG-like rows are always kept. QSO and ELG rows are downsampled to the
+    requested ratios relative to the LBG-like population.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        DataFrame containing at least ``tids`` and ``gal_type`` columns.
+    qso_to_lbg_like : float
+        Desired QSO-to-LBG-like ratio.
+    elg_to_lbg_like : float
+        Desired ELG-to-LBG-like ratio.
+    random_state : int, optional
+        Seed used for reproducible resampling.
+    use_unique_tids : bool, optional
+        If True, deduplicate QSO and ELG pools on ``tids`` before resampling so
+        the returned contaminant subset contains one spectrum per TARGETID. If
+        False, resample directly over rows.
+
+    Returns
+    -------
+    tuple[pd.DataFrame, dict[str, float | int | bool | str]]
+        Resampled DataFrame and metadata describing the achieved ratios.
+    """
+    required_columns = {"tids", "gal_type"}
+    missing_columns = required_columns - set(df.columns)
+    if missing_columns:
+        raise ValueError(f"df is missing required columns: {sorted(missing_columns)}")
+
+    lbg_like_mask = df["gal_type"].isin(LBG_LIKE_TYPES)
+    qso_mask = df["gal_type"].eq("QSO")
+    elg_mask = df["gal_type"].eq("ELG")
+    other_mask = ~(lbg_like_mask | qso_mask | elg_mask)
+    if other_mask.any():
+        unexpected_types = sorted(
+            df.loc[other_mask, "gal_type"].astype(str).unique().tolist()
+        )
+        raise ValueError(
+            "resample_df_to_match_contaminant_ratios only supports "
+            f"LBG-like, QSO, and ELG rows. Found: {unexpected_types}"
+        )
+
+    df_lbg_like = df.loc[lbg_like_mask].copy()
+    df_qso = df.loc[qso_mask].copy()
+    df_elg = df.loc[elg_mask].copy()
+    if df_lbg_like.empty:
+        raise ValueError("No LBG-like rows found in the input DataFrame.")
+
+    count_basis = "unique_tids" if use_unique_tids else "rows"
+    n_lbg_like = int(
+        df_lbg_like["tids"].nunique() if use_unique_tids else len(df_lbg_like)
+    )
+    target_counts = get_target_contaminant_counts(
+        n_lbg_like=n_lbg_like,
+        qso_to_lbg_like=qso_to_lbg_like,
+        elg_to_lbg_like=elg_to_lbg_like,
+    )
+
+    rng = np.random.default_rng(random_state)
+    selected_qso = _select_resampled_subset(
+        df_qso,
+        n_target=int(target_counts["n_qso_target"]),
+        rng=rng,
+        use_unique_tids=use_unique_tids,
+    )
+    selected_elg = _select_resampled_subset(
+        df_elg,
+        n_target=int(target_counts["n_elg_target"]),
+        rng=rng,
+        use_unique_tids=use_unique_tids,
+    )
+
+    resampled_df = pd.concat([df_lbg_like, selected_qso, selected_elg], axis=0)
+    resampled_df = resampled_df.sort_index().reset_index(drop=True)
+
+    if use_unique_tids:
+        assert selected_qso["tids"].is_unique, "QSO subset must be unique on tids."
+        assert selected_elg["tids"].is_unique, "ELG subset must be unique on tids."
+
+    n_qso_after = int(
+        selected_qso["tids"].nunique() if use_unique_tids else len(selected_qso)
+    )
+    n_elg_after = int(
+        selected_elg["tids"].nunique() if use_unique_tids else len(selected_elg)
+    )
+    assert n_qso_after == int(
+        target_counts["n_qso_target"]
+    ), "QSO target count mismatch."
+    assert n_elg_after == int(
+        target_counts["n_elg_target"]
+    ), "ELG target count mismatch."
+
+    metadata = {
+        **target_counts,
+        "random_state": int(random_state),
+        "use_unique_tids": bool(use_unique_tids),
+        "count_basis": count_basis,
+        "n_qso_available_rows": int(len(df_qso)),
+        "n_elg_available_rows": int(len(df_elg)),
+        "n_qso_available_unique": int(df_qso["tids"].nunique()),
+        "n_elg_available_unique": int(df_elg["tids"].nunique()),
+        "n_qso_after": n_qso_after,
+        "n_elg_after": n_elg_after,
+        "qso_to_lbg_like_after": n_qso_after / n_lbg_like,
+        "elg_to_lbg_like_after": n_elg_after / n_lbg_like,
+    }
+    return resampled_df, metadata
+
+
+def resample_df_to_vi_ratios(
+    df: pd.DataFrame,
+    random_state: int = 4,
+    use_unique_tids: bool = True,
+) -> tuple[pd.DataFrame, dict[str, float | int | bool | str]]:
+    """Downsample QSO and ELG objects in a training DataFrame to match VI ratios.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        DataFrame containing at least ``tids`` and ``gal_type`` columns.
     random_state : int, optional
         Seed used for reproducible TARGETID resampling.
+    use_unique_tids : bool, optional
+        If True, deduplicate contaminant pools on ``tids`` before resampling.
 
     Returns
     -------
@@ -258,55 +488,15 @@ def resample_training_to_vi_ratios(
         Resampled training DataFrame and a metadata dictionary summarizing the
         target and achieved ratios.
     """
-    required_columns = {"tids", "gal_type"}
-    missing_columns = required_columns - set(df_train.columns)
-    if missing_columns:
-        raise ValueError(
-            f"df_train is missing required columns: {sorted(missing_columns)}"
-        )
-
-    target_ratios = get_vi_lbg_like_contaminant_ratios(
-        filter_bad_unknown=True
+    target_ratios = get_vi_lbg_like_contaminant_ratios(filter_bad_unknown=True)
+    return resample_df_to_match_contaminant_ratios(
+        df,
+        qso_to_lbg_like=float(target_ratios["qso_to_lbg_like"]),
+        elg_to_lbg_like=float(target_ratios["elg_to_lbg_like"]),
+        random_state=random_state,
+        use_unique_tids=use_unique_tids,
     )
-    unique_objects = df_train[["tids", "gal_type"]].drop_duplicates(subset="tids")
 
-    is_lbg_like = unique_objects["gal_type"].isin(["LBG", "LBGEA", "LAE"])
-    is_qso = unique_objects["gal_type"].eq("QSO")
-    is_elg = unique_objects["gal_type"].eq("ELG")
-
-    n_lbg_like = int(is_lbg_like.sum())
-    if n_lbg_like == 0:
-        raise ValueError("No LBG-like TARGETIDs found in the training DataFrame.")
-
-    qso_tids = unique_objects.loc[is_qso, "tids"].to_numpy()
-    elg_tids = unique_objects.loc[is_elg, "tids"].to_numpy()
-    lbg_like_tids = unique_objects.loc[is_lbg_like, "tids"].to_numpy()
-
-    rng = np.random.default_rng(random_state)
-    n_qso_target = int(target_ratios["qso_to_lbg_like"] * n_lbg_like)
-    assert n_qso_target < len(qso_tids), "Not enough QSO TARGETIDs to achieve the target ratio."
-    assert n_qso_target > 0, "Target number of QSO is 0"
-    n_elg_target = int(target_ratios["elg_to_lbg_like"] * n_lbg_like)
-    assert n_elg_target < len(elg_tids), "Not enough ELG TARGETIDs to achieve the target ratio."
-    assert n_elg_target > 0, "Target number of ELG is 0"
-
-    selected_qso_tids = rng.choice(qso_tids, size=n_qso_target, replace=False)
-    selected_elg_tids = rng.choice(elg_tids, size=n_elg_target, replace=False)
-    selected_tids = np.concatenate([lbg_like_tids, selected_qso_tids, selected_elg_tids])
-    resampled_df = df_train[df_train["tids"].isin(selected_tids)].copy()
-
-    metadata = {
-        **target_ratios,
-        "random_state": random_state,
-        "n_train_unique_lbg_like": n_lbg_like,
-        "n_train_unique_qso_before": int(len(qso_tids)),
-        "n_train_unique_elg_before": int(len(elg_tids)),
-        "n_train_unique_qso_after": int(n_qso_target),
-        "n_train_unique_elg_after": int(n_elg_target),
-        "qso_to_lbg_like_after": n_qso_target / n_lbg_like,
-        "elg_to_lbg_like_after": n_elg_target / n_lbg_like,
-    }
-    return resampled_df, metadata
 
 def make_trainset_qnet(train_config, df_train, df_val, df_test, ingestor):
     """Build QuasarNET train/validation/test DataFrames from saved split DataFrames.
@@ -366,6 +556,9 @@ def make_trainset_qnet(train_config, df_train, df_val, df_test, ingestor):
         "no_aug_val": bool(train_config["no_aug_val"]),
         "no_aug_test": bool(train_config["no_aug_test"]),
         "mimic_vi_densities": bool(train_config["mimic_vi_densities"]),
+        "mimic_vi_use_unique_tids": bool(
+            train_config.get("mimic_vi_use_unique_tids", False)
+        ),
         "merge_val_with_train": bool(train_config["merge_val_with_train"]),
         "random_state": random_state,
         "resampling_info": None,
@@ -387,15 +580,18 @@ def make_trainset_qnet(train_config, df_train, df_val, df_test, ingestor):
     )
 
     if train_config["mimic_vi_densities"]:
-        new_df_train, resampling_metadata = resample_training_to_vi_ratios(
+        new_df_train, resampling_metadata = resample_df_to_vi_ratios(
             new_df_train,
             random_state=random_state,
+            use_unique_tids=bool(train_config.get("mimic_vi_use_unique_tids", False)),
         )
         metadata["resampling_info"] = resampling_metadata
 
     if train_config["merge_val_with_train"]:
         new_df_train = pd.concat([new_df_train, new_df_val], ignore_index=True)
-        new_df_val = new_df_val.iloc[0:0].copy()  # empty DataFrame with same columns as new_df_val
+        new_df_val = new_df_val.iloc[
+            0:0
+        ].copy()  # empty DataFrame with same columns as new_df_val
 
     metadata.update(
         {
@@ -405,3 +601,185 @@ def make_trainset_qnet(train_config, df_train, df_val, df_test, ingestor):
         }
     )
     return new_df_train, new_df_val, new_df_test, metadata
+
+
+def get_model_root_directory(model_index: int) -> Path:
+    """Return ``models/model_{model_index}``."""
+    return get_base_dir() / "models" / f"model_{model_index}"
+
+
+def get_training_data_directory(data_number: int | None = None) -> Path:
+    """Return the canonical data split directory.
+
+    Parameters
+    ----------
+    data_number : int | None
+        Numeric data index. ``None`` falls back to ``data/data_fiducial``.
+    """
+    base = get_base_dir() / "data"
+    if data_number is None:
+        return base / "data_fiducial"
+    return base / f"data_{data_number}"
+
+
+def get_saved_split_paths(data_dir: Path) -> dict[str, Path]:
+    """Return a mapping from split name to its parquet path under *data_dir*."""
+    return {
+        "train": data_dir / "data_train.parquet",
+        "val": data_dir / "data_val.parquet",
+        "test": data_dir / "data_test.parquet",
+    }
+
+
+def get_experiment_paths(
+    model_index: int,
+    data_number: int | None = None,
+) -> dict[str, Path]:
+    """Return the canonical directory layout for a shared experiment index.
+
+    Parameters
+    ----------
+    model_index : int
+        Model experiment number (``models/model_{n}``).
+    data_number : int | None
+        Data split number. ``None`` uses ``data_fiducial``.
+    """
+    model_root = get_model_root_directory(model_index)
+    return {
+        "data_dir": get_training_data_directory(data_number),
+        "model_root": model_root,
+        "zlbg_root": model_root / "zlbg",
+        "lbgnet_root": model_root / "lbgnet",
+    }
+
+
+def ensure_serializable(value: Any) -> Any:
+    """Convert numpy values and paths into YAML-safe Python objects."""
+    if isinstance(value, dict):
+        return {key: ensure_serializable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [ensure_serializable(item) for item in value]
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    if isinstance(value, np.integer):
+        return int(value)
+    if isinstance(value, np.floating):
+        return float(value)
+    return value
+
+
+def save_yaml(payload: dict[str, Any], output_path: Path) -> None:
+    """Write a serialisable dictionary to YAML."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(output_path, "w", encoding="utf-8") as handle:
+        yaml.safe_dump(ensure_serializable(payload), handle, sort_keys=False)
+
+
+def save_split_frames(
+    run_dir: Path,
+    split_frames: dict[str, pd.DataFrame],
+    nested: bool = True,
+) -> None:
+    """Persist split DataFrames either directly or under a local ``data/`` sub-dir."""
+    data_dir = run_dir / "data" if nested else run_dir
+    data_dir.mkdir(parents=True, exist_ok=True)
+    for split_name, frame in split_frames.items():
+        output_path = data_dir / f"zlbg_{split_name}.parquet"
+        frame.to_parquet(output_path, index=False)
+
+
+def save_ids_description(
+    ids_description: dict[str, np.ndarray],
+    output_path: Path,
+) -> None:
+    """Save ``ids_description.npz``."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    np.savez(output_path, **ids_description)
+
+
+def build_ids_description(
+    base_ids_description: dict[str, Any],
+    split_frames: dict[str, pd.DataFrame],
+) -> dict[str, np.ndarray]:
+    """Update the ids description with the transformed split memberships."""
+    ids_description = {
+        key: np.asarray(value) for key, value in base_ids_description.items()
+    }
+    for split_name, frame in split_frames.items():
+        tids = frame["tids"].to_numpy()
+        labels = frame["gal_type"].astype(str)
+        ids_description[f"{split_name}_ids"] = np.unique(tids)
+        ids_description[f"{split_name}_ids_lbg"] = np.unique(
+            tids[labels.isin(LBG_LIKE_TYPES)]
+        )
+        ids_description[f"{split_name}_ids_qso"] = np.unique(tids[labels.eq("QSO")])
+        ids_description[f"{split_name}_ids_elg"] = np.unique(tids[labels.eq("ELG")])
+    return ids_description
+
+
+def load_source_artifacts(
+    data_number: int | None = None,
+) -> tuple[Path, dict[str, Any], dict[str, Any]]:
+    """Load the saved split metadata used as the source of truth.
+
+    Parameters
+    ----------
+    data_number : int | None
+        Data split index. ``None`` falls back to ``data_fiducial``.
+
+    Returns
+    -------
+    tuple[Path, dict, dict]
+        ``(data_dir, base_config, ids_description)`` where *base_config*
+        aggregates the ingestor and augmentation YAML configs.
+    """
+    data_dir = get_training_data_directory(data_number)
+    ingestor_path = data_dir / "ingestor_config.yaml"
+    augmentation_path = data_dir / "augmentation_config.yaml"
+    model_config_path = data_dir / "model_config.yaml"
+    ids_path = data_dir / "ids_description.npz"
+
+    if not ingestor_path.exists():
+        raise FileNotFoundError(f"Missing ingestor config: {ingestor_path}")
+
+    with open(ingestor_path, "r", encoding="utf-8") as handle:
+        ingestor_config = yaml.safe_load(handle) or {}
+
+    augmentation_config: dict[str, Any] = {}
+    if augmentation_path.exists():
+        with open(augmentation_path, "r", encoding="utf-8") as handle:
+            augmentation_config = yaml.safe_load(handle) or {}
+
+    model_config_raw: dict[str, Any] = {}
+    if model_config_path.exists():
+        with open(model_config_path, "r", encoding="utf-8") as handle:
+            model_config_raw = yaml.safe_load(handle) or {}
+
+    base_config: dict[str, Any] = {
+        "ingestor": ingestor_config,
+        "augmentation": augmentation_config,
+        "zlbg": model_config_raw.get("zlbg", {}),
+        "quasarnet": model_config_raw.get("quasarnet", {}),
+    }
+
+    ids_description: dict[str, Any] = {}
+    if ids_path.exists():
+        with np.load(ids_path, allow_pickle=False) as npz:
+            ids_description = {key: npz[key] for key in npz.files}
+
+    return data_dir, base_config, ids_description
+
+
+def load_saved_split_frames(data_dir: Path) -> dict[str, pd.DataFrame]:
+    """Load the canonical saved zlbg parquet splits as DataFrames."""
+    split_paths = get_saved_split_paths(data_dir)
+    split_frames: dict[str, pd.DataFrame] = {}
+    for split_name, split_path in split_paths.items():
+        if not split_path.exists():
+            raise FileNotFoundError(
+                f"Missing saved split for {split_name}: {split_path}"
+            )
+        split_frames[split_name] = load_saved_split(split_path, return_dataframe=True)
+    return split_frames

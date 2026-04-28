@@ -5,7 +5,9 @@ for evaluating classification performance
 
 import numpy as np
 import matplotlib.pyplot as plt
+import pandas as pd
 from astropy.io import fits
+from astropy.stats import binom_conf_interval
 
 
 def plot_templates(
@@ -59,7 +61,7 @@ def plot_templates(
     plt.title("LBG templates")
     plt.grid()
     plt.legend(loc="upper right", fontsize=12)
-    plt.yscale('log')
+    plt.yscale("log")
     plt.show()
 
     return templates, lamb_rf
@@ -165,7 +167,7 @@ def plot_pca_eigenvalues(lbg_ingestor, pca):
     plt.ylabel("Flux [arbitrary units]")
 
 
-def get_label(net, statistic, metric_type='LBG', width=0.1):
+def get_label(net, statistic, metric_type="LBG", width=0.1):
     """
     Generate LaTeX labels for network performance statistics.
 
@@ -182,71 +184,802 @@ def get_label(net, statistic, metric_type='LBG', width=0.1):
     --------
     str : LaTeX formatted label
     """
-    assert metric_type in ['LBG', 'dz'], "metric_type must be 'LBG' or 'dz'"
-    assert statistic in ['efficiency', 'purity', 'outlier_rate'], "statistic must be 'efficiency', 'purity', or 'outlier_rate'"
+    assert metric_type in ["LBG", "dz"], "metric_type must be 'LBG' or 'dz'"
+    assert statistic in [
+        "efficiency",
+        "purity",
+        "outlier_rate",
+    ], "statistic must be 'efficiency', 'purity', or 'outlier_rate'"
 
-    if metric_type == 'dz':
-        metric_type = 'Δz'
+    if metric_type == "dz":
+        metric_type = "Δz"
     labels = {
-        "efficiency": 
-            rf"$\varepsilon_{{\mathrm{{{net}}}}}"
-            rf"=\frac{{{{\rm N}}^{{\mathrm{{{metric_type}}}}}_{{\mathrm{{{net}}}}}}}"
-            rf"{{{{\rm N}}^{{\mathrm{{{metric_type}}}}}_{{\mathrm{{VI}}}}}}$",
-
-        "purity":
-            rf"$\pi_{{\mathrm{{{net}}}}}"
-            rf"=\frac{{{{\rm N}}^{{\mathrm{{{metric_type}}}}}_{{\mathrm{{{net}}}}}}}"
-            rf"{{{{\rm N}}_{{\mathrm{{{net}}}}}}}$",
-
-        "outlier_rate":
-            rf"$\eta_{{\mathrm{{{net}}}}}"
-            rf"=\frac{{{{\rm N}}^{{\mathrm{{LBG}}}}_{{|\Delta z|>{width}}}}}"
-            rf"{{{{\rm N}}^{{\mathrm{{{metric_type}}}}}_{{\mathrm{{{net}}}}}}}$",
+        "efficiency": rf"$\varepsilon_{{\mathrm{{{net}}}}}"
+        rf"=\frac{{{{\rm N}}^{{\mathrm{{{metric_type}}}}}_{{\mathrm{{{net}}}}}}}"
+        rf"{{{{\rm N}}^{{\mathrm{{{metric_type}}}}}_{{\mathrm{{VI}}}}}}$",
+        "purity": rf"$\pi_{{\mathrm{{{net}}}}}"
+        rf"=\frac{{{{\rm N}}^{{\mathrm{{{metric_type}}}}}_{{\mathrm{{{net}}}}}}}"
+        rf"{{{{\rm N}}_{{\mathrm{{{net}}}}}}}$",
+        "outlier_rate": rf"$\eta_{{\mathrm{{{net}}}}}"
+        rf"=\frac{{{{\rm N}}^{{\mathrm{{LBG}}}}_{{|\Delta z|>{width}}}}}"
+        rf"{{{{\rm N}}^{{\mathrm{{{metric_type}}}}}_{{\mathrm{{{net}}}}}}}$",
     }
 
     return labels[statistic]
 
 
-def evaluate_purity_efficiency(sel_cl, z_b, z_t, is_lbg, width=0.1):
+# ---------------------------------------------------------------------------
+# Core purity / efficiency helpers
+# ---------------------------------------------------------------------------
+
+def eval_purity_efficiency_z(
+    sel_cl: np.ndarray,
+    z_pred: np.ndarray,
+    z_true: np.ndarray,
+    is_lbg: np.ndarray,
+    width: float = 0.1,
+) -> dict[str, int | float]:
+    """Evaluate redshift-based purity and efficiency.
+
+    A selected object counts as a success if it is a true LBG-like **and**
+    its predicted redshift is within *width* of the truth.
+
+    Parameters
+    ----------
+    sel_cl : np.ndarray
+        Boolean selection mask (e.g. ``scores > threshold``).
+    z_pred : np.ndarray
+        Predicted redshifts (same length as *sel_cl*).
+    z_true : np.ndarray
+        True redshifts.
+    is_lbg : np.ndarray
+        Boolean mask for LBG-like objects.
+    width : float
+        Redshift tolerance.
+
+    Returns
+    -------
+    dict[str, int | float]
+        ``k`` (successes), ``n_selected``, ``n_lbg_selected``,
+        ``n_total`` (total LBG-like), ``efficiency`` [%], ``purity`` [%],
+        ``z_success_rate`` [%] (fraction of selected LBGs with good *z*).
     """
-    Returns (efficiency, purity) for z_best matching
+    n_selected = int(np.sum(sel_cl))
+    n_total = int(np.sum(is_lbg))
+    n_lbg_selected = int(np.sum(sel_cl & is_lbg))
+    k = int(np.sum((np.abs(z_true - z_pred) <= width) & is_lbg & sel_cl))
+
+    efficiency = (k / n_total * 100.0) if n_total > 0 else 100.0
+    purity = (k / n_selected * 100.0) if n_selected > 0 else 100.0
+    z_success_rate = (k / n_lbg_selected * 100.0) if n_lbg_selected > 0 else 100.0
+    return {
+        "k": k,
+        "n_selected": n_selected,
+        "n_lbg_selected": n_lbg_selected,
+        "n_total": n_total,
+        "efficiency": efficiency,
+        "purity": purity,
+        "z_success_rate": z_success_rate,
+    }
+
+
+def eval_purity_efficiency_lbg(
+    sel_cl: np.ndarray,
+    is_lbg: np.ndarray,
+) -> dict[str, int | float]:
+    """Evaluate contaminant-selection purity and efficiency.
+
+    A selected object counts as a success if it is a true LBG-like,
+    regardless of redshift accuracy.
+
+    Parameters
+    ----------
+    sel_cl : np.ndarray
+        Boolean selection mask.
+    is_lbg : np.ndarray
+        Boolean mask for LBG-like objects.
+
+    Returns
+    -------
+    dict[str, int | float]
+        ``k`` (LBGs selected), ``n_selected``, ``n_total`` (total LBG-like),
+        ``efficiency`` [%], ``purity`` [%].
     """
-    #sel_cl = conf_lvl > conf_lvl_threshold
+    n_selected = int(np.sum(sel_cl))
+    n_total = int(np.sum(is_lbg))
+    k = int(np.sum(is_lbg & sel_cl))
 
-    n_net = np.sum(sel_cl) # maybe is_lbg as well ?
- 
-    if n_net == 0:
-        return 1, 1
-
-    is_good_redshift = (np.abs(z_t[sel_cl] - z_b[sel_cl]) <= width) & is_lbg[sel_cl]
-    
-    n_lbg_good_redshift = np.sum(is_good_redshift)
-    n_lbg_vi = np.sum(is_lbg)
-
-    # fraction of all samples that are selected
-    efficiency = (n_lbg_good_redshift / n_lbg_vi) * 100.0
-
-    # number of redshifts that are good among the selected ones
-    purity = (n_lbg_good_redshift / n_net) * 100.0
-
-    return efficiency, purity
+    efficiency = (k / n_total * 100.0) if n_total > 0 else 0.0
+    purity = (k / n_selected * 100.0) if n_selected > 0 else 100.0
+    return {
+        "k": k,
+        "n_selected": n_selected,
+        "n_total": n_total,
+        "efficiency": efficiency,
+        "purity": purity,
+    }
 
 
-def evaluate_purity_efficiency_LBG(sel_cl, is_lbg):
+def build_purity_efficiency_frames(
+    scores: np.ndarray,
+    z_best: np.ndarray,
+    z_true: np.ndarray,
+    is_lbg: np.ndarray,
+    thresholds: np.ndarray,
+    width: float = 0.1,
+    error_bars: bool = False,
+    confidence_level: float = 0.68,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Build redshift and contaminant purity-efficiency curves over thresholds.
+
+    Parameters
+    ----------
+    scores : np.ndarray
+        Confidence score used for thresholding.
+    z_best : np.ndarray
+        Predicted redshift values.
+    z_true : np.ndarray
+        Ground-truth redshift values.
+    is_lbg : np.ndarray
+        Boolean mask for LBG-like targets.
+    thresholds : np.ndarray
+        Threshold grid used to evaluate the curves.
+    width : float, optional
+        Redshift tolerance used for the redshift-performance metric.
+    error_bars : bool, optional
+        If True, compute Wilson binomial confidence intervals for purity and
+        efficiency.  Adds ``*_lo`` and ``*_hi`` columns to the DataFrames.
+    confidence_level : float, optional
+        Confidence level for the Wilson intervals (default 0.68, i.e. 1σ).
+
+    Returns
+    -------
+    tuple[pandas.DataFrame, pandas.DataFrame]
+        DataFrames for redshift-performance and contaminant-selection curves.
     """
-    Returns (efficiency_LBG, purity_LBG) for true LBGs
-    Efficiency_LBG = N_lbg_cnn / N_lbg_vi (fraction of LBGs recovered)
-    Purity_LBG = N_lbg_cnn / N_cnn (fraction of accepted that are LBGs)
+    results_dz = []
+    results_lbg = []
+
+    # Recoverable denominator: LBGs whose predicted z is already within `width`
+    # of truth -> upper bound of what any classifier could deliver.
+    n_recoverable = int(np.sum(is_lbg & (np.abs(z_true - z_best) <= width)))
+
+    for threshold in thresholds:
+        selected = scores > threshold
+
+        dz = eval_purity_efficiency_z(selected, z_pred=z_best, z_true=z_true, is_lbg=is_lbg, width=width)
+        lbg = eval_purity_efficiency_lbg(selected, is_lbg)
+
+        row_dz: dict[str, float] = {
+            "cl_th": threshold,
+            "efficiency": dz["efficiency"],
+            "efficiency_cls": (dz["k"] / n_recoverable * 100.0) if n_recoverable > 0 else 100.0,
+            "purity": dz["purity"],
+        }
+        row_lbg: dict[str, float] = {
+            "cl_th": threshold,
+            "efficiency": lbg["efficiency"],
+            "purity": lbg["purity"],
+        }
+
+        if error_bars:
+            row_dz.update(_wilson_ci_row(
+                k_eff=dz["k"], n_eff=dz["n_total"],
+                k_pur=dz["k"], n_pur=dz["n_selected"],
+                confidence_level=confidence_level,
+            ))
+            row_lbg.update(_wilson_ci_row(
+                k_eff=lbg["k"], n_eff=lbg["n_total"],
+                k_pur=lbg["k"], n_pur=lbg["n_selected"],
+                confidence_level=confidence_level,
+            ))
+
+        results_dz.append(row_dz)
+        results_lbg.append(row_lbg)
+
+    df_dz = pd.DataFrame(results_dz).sort_values("efficiency", ascending=False)
+    df_lbg = pd.DataFrame(results_lbg).sort_values("efficiency", ascending=False)
+    return df_dz, df_lbg
+
+
+def _wilson_ci_row(
+    k_eff: int,
+    n_eff: int,
+    k_pur: int,
+    n_pur: int,
+    confidence_level: float = 0.68,
+) -> dict[str, float]:
+    """Compute Wilson CI bounds for efficiency and purity.
+
+    Parameters
+    ----------
+    k_eff : int
+        Number of successes for efficiency.
+    n_eff : int
+        Number of trials for efficiency.
+    k_pur : int
+        Number of successes for purity.
+    n_pur : int
+        Number of trials for purity.
+    confidence_level : float
+        Confidence level for the interval.
+
+    Returns
+    -------
+    dict[str, float]
+        Dictionary with ``efficiency_lo/hi`` and ``purity_lo/hi`` in percent.
     """
-    #sel_cl = conf_lvl > conf_lvl_threshold
+    result: dict[str, float] = {}
+    for prefix, k, n in [("efficiency", k_eff, n_eff), ("purity", k_pur, n_pur)]:
+        if n > 0:
+            lo, hi = binom_conf_interval(k, n, confidence_level=confidence_level, interval="wilson")
+            result[f"{prefix}_lo"] = float(lo) * 100.0
+            result[f"{prefix}_hi"] = float(hi) * 100.0
+        else:
+            result[f"{prefix}_lo"] = 100.0
+            result[f"{prefix}_hi"] = 100.0
+    return result
 
-    n_net = np.sum(sel_cl)
-    n_lbg_net = np.sum(is_lbg & sel_cl)
-    n_lbg_vi = np.sum(is_lbg)
 
-    if n_lbg_vi == 0 or n_net == 0:
-        return 0.0, 0.0
+def populate_efficiency_purity_grid(
+    axes: np.ndarray,
+    df_lbgnet: pd.DataFrame,
+    df_lbg_lbgnet: pd.DataFrame,
+    df_contrast: pd.DataFrame,
+    df_lbg_contrast: pd.DataFrame,
+    width: float = 0.1,
+    lbgnet_label: str = "lbgnet",
+    contrast_label: str = "zlbg",
+) -> None:
+    """Populate a 2x2 efficiency-purity comparison grid.
 
-    efficiency_LBG = (n_lbg_net / n_lbg_vi) * 100.0
-    purity_LBG = (n_lbg_net / n_net) * 100.0
-    return efficiency_LBG, purity_LBG
+    Parameters
+    ----------
+    axes : np.ndarray
+        A ``(2, 2)`` array of matplotlib axes.
+    df_lbgnet : pandas.DataFrame
+        Redshift-performance curve for the QuasarNET run.
+    df_lbg_lbgnet : pandas.DataFrame
+        Contaminant-selection curve for the QuasarNET run.
+    df_contrast : pandas.DataFrame
+        Redshift-performance curve for the zlbg baseline.
+    df_lbg_contrast : pandas.DataFrame
+        Contaminant-selection curve for the zlbg baseline.
+    width : float, optional
+        Redshift tolerance used in labels.
+    lbgnet_label : str, optional
+        Label for the QuasarNET run.
+    contrast_label : str, optional
+        Label for the contrastive baseline.
+    """
+    for ax in axes.flatten():
+        ax.grid(True, which="both", alpha=0.3)
+        ax.axhline(100, color="black", linestyle="--", alpha=1, linewidth=0.9)
+        ax.yaxis.set_major_locator(plt.MultipleLocator(10))
+        ax.yaxis.set_minor_locator(plt.MultipleLocator(2))
+
+    axes[0, 0].plot(
+        df_lbg_lbgnet["cl_th"],
+        df_lbg_lbgnet["efficiency"],
+        linestyle="-",
+        color="cornflowerblue",
+        label=(
+            f"Efficiency ({lbgnet_label}) "
+            f"{get_label('lbgnet', 'efficiency', metric_type='LBG', width=width)}"
+        ),
+        linewidth=2,
+        alpha=0.8,
+    )
+    axes[0, 0].plot(
+        df_lbg_lbgnet["cl_th"],
+        df_lbg_lbgnet["purity"],
+        linestyle=":",
+        color="cornflowerblue",
+        label=(
+            f"Purity ({lbgnet_label}) "
+            f"{get_label('lbgnet', 'purity', metric_type='LBG', width=width)}"
+        ),
+        linewidth=2,
+        alpha=0.8,
+    )
+    axes[0, 0].plot(
+        df_lbg_contrast["cl_th"],
+        df_lbg_contrast["efficiency"],
+        linestyle="-",
+        color="firebrick",
+        label=(
+            f"Efficiency ({contrast_label}) "
+            f"{get_label('zlbg', 'efficiency', metric_type='LBG', width=width)}"
+        ),
+        linewidth=2,
+        alpha=0.8,
+    )
+    axes[0, 0].plot(
+        df_lbg_contrast["cl_th"],
+        df_lbg_contrast["purity"],
+        linestyle=":",
+        color="firebrick",
+        label=(
+            f"Purity ({contrast_label}) "
+            f"{get_label('zlbg', 'purity', metric_type='LBG', width=width)}"
+        ),
+        linewidth=2,
+        alpha=0.8,
+    )
+
+    axes[0, 0].set_xlabel("Confidence level " + r"$\tau$", fontsize=15)
+    axes[0, 0].set_ylabel("Percentage [%]", fontsize=15)
+    axes[0, 0].set_ylim(40, 102)
+    axes[0, 0].set_xlim(0, 1.0)
+    axes[0, 0].set_title("Contaminant Selection", fontsize=15)
+    axes[0, 0].legend(fontsize=12, loc="lower left")
+    axes[0, 0].xaxis.set_major_locator(plt.MultipleLocator(0.1))
+    axes[0, 0].xaxis.set_minor_locator(plt.MultipleLocator(0.02))
+
+    df_lbg_lbgnet_sorted = df_lbg_lbgnet.sort_values("efficiency")
+    df_lbg_contrast_sorted = df_lbg_contrast.sort_values("efficiency")
+
+    axes[0, 1].plot(
+        df_lbg_lbgnet_sorted["efficiency"],
+        df_lbg_lbgnet_sorted["purity"],
+        color="cornflowerblue",
+        label=lbgnet_label,
+        linewidth=2,
+        alpha=0.8,
+    )
+    axes[0, 1].plot(
+        df_lbg_contrast_sorted["efficiency"],
+        df_lbg_contrast_sorted["purity"],
+        color="firebrick",
+        label=contrast_label,
+        linewidth=2,
+        alpha=0.8,
+    )
+
+    axes[0, 1].set_xlabel("Efficiency [%]", fontsize=15)
+    axes[0, 1].set_ylabel("Purity [%]", fontsize=15)
+    axes[0, 1].set_title("Contaminant Selection", fontsize=15)
+    axes[0, 1].legend(fontsize=12, loc="lower left")
+    axes[0, 1].xaxis.set_major_locator(plt.MultipleLocator(10))
+    axes[0, 1].xaxis.set_minor_locator(plt.MultipleLocator(2))
+    axes[0, 1].set_ylim(70, 102)
+    axes[0, 1].set_xlim(40, 102)
+
+    axes[1, 0].plot(
+        df_lbgnet["cl_th"],
+        df_lbgnet["efficiency"],
+        "-",
+        color="cornflowerblue",
+        label=(
+            f"Efficiency ({lbgnet_label}) "
+            f"{get_label('lbgnet', 'efficiency', metric_type='dz', width=width)}"
+        ),
+        linewidth=2,
+        alpha=0.8,
+    )
+    axes[1, 0].plot(
+        df_lbgnet["cl_th"],
+        df_lbgnet["purity"],
+        ":",
+        color="cornflowerblue",
+        label=(
+            f"Purity ({lbgnet_label}) "
+            f"{get_label('lbgnet', 'purity', metric_type='dz', width=width)}"
+        ),
+        linewidth=2,
+        alpha=0.8,
+    )
+    axes[1, 0].plot(
+        df_contrast["cl_th"],
+        df_contrast["efficiency"],
+        "-",
+        color="firebrick",
+        label=(
+            f"Efficiency ({contrast_label}) "
+            f"{get_label('zlbg', 'efficiency', metric_type='dz', width=width)}"
+        ),
+        linewidth=2,
+        alpha=0.8,
+    )
+    axes[1, 0].plot(
+        df_contrast["cl_th"],
+        df_contrast["purity"],
+        ":",
+        color="firebrick",
+        label=(
+            f"Purity ({contrast_label}) "
+            f"{get_label('zlbg', 'purity', metric_type='dz', width=width)}"
+        ),
+        linewidth=2,
+        alpha=0.8,
+    )
+
+    axes[1, 0].set_xlabel("Confidence level " + r"$\tau$", fontsize=15)
+    axes[1, 0].set_ylabel("Percentage [%]", fontsize=15)
+    axes[1, 0].set_ylim(40, 102)
+    axes[1, 0].set_xlim(0, 1.0)
+    axes[1, 0].set_title("Redshift Performance", fontsize=15)
+    axes[1, 0].legend(fontsize=12, loc="lower left")
+    axes[1, 0].xaxis.set_major_locator(plt.MultipleLocator(0.1))
+    axes[1, 0].xaxis.set_minor_locator(plt.MultipleLocator(0.02))
+
+    df_lbgnet_sorted = df_lbgnet.sort_values("efficiency")
+    df_contrast_sorted = df_contrast.sort_values("efficiency")
+
+    axes[1, 1].plot(
+        df_lbgnet_sorted["efficiency"],
+        df_lbgnet_sorted["purity"],
+        color="cornflowerblue",
+        label=lbgnet_label,
+        linewidth=2,
+        alpha=0.8,
+    )
+    axes[1, 1].plot(
+        df_contrast_sorted["efficiency"],
+        df_contrast_sorted["purity"],
+        color="firebrick",
+        label=contrast_label,
+        linewidth=2,
+        alpha=0.8,
+    )
+
+    axes[1, 1].set_xlabel("Efficiency [%]", fontsize=15)
+    axes[1, 1].set_ylabel("Purity [%]", fontsize=15)
+    axes[1, 1].set_title("Redshift Performance", fontsize=15)
+    axes[1, 1].legend(fontsize=12, loc="lower left")
+    axes[1, 1].xaxis.set_major_locator(plt.MultipleLocator(10))
+    axes[1, 1].xaxis.set_minor_locator(plt.MultipleLocator(2))
+    axes[1, 1].set_ylim(70, 102)
+    axes[1, 1].set_xlim(40, 102)
+
+
+def plot_named_efficiency_purity_grid(
+    axes: np.ndarray,
+    run_curves: dict[str, dict[str, pd.DataFrame]],
+    colors: dict[str, object],
+    contrast_curves: dict[str, pd.DataFrame] | None = None,
+    contrast_label: str = "zlbg",
+    contrast_color: str = "crimson",
+) -> None:
+    """Plot purity-efficiency grids for multiple named methods.
+
+    Parameters
+    ----------
+    axes : np.ndarray
+        A ``(2, 2)`` array of matplotlib axes.
+    run_curves : dict[str, dict[str, pandas.DataFrame]]
+        Mapping from run name to curve DataFrames. Each entry must contain the
+        keys ``df_dz`` and ``df_lbg``.
+    colors : dict[str, object]
+        Mapping from run name to matplotlib-compatible colors.
+    contrast_curves : dict[str, pandas.DataFrame] | None, optional
+        Optional baseline curves with ``df_dz`` and ``df_lbg`` entries.
+    contrast_label : str, optional
+        Label used for the baseline method.
+    contrast_color : str, optional
+        Color used for the baseline method.
+    """
+    for ax in axes.flatten():
+        ax.grid(True, which="both", alpha=0.3)
+        ax.yaxis.set_major_locator(plt.MultipleLocator(10))
+        ax.yaxis.set_minor_locator(plt.MultipleLocator(2))
+
+    legend_handles = []
+    legend_labels = []
+
+    for run_name, run_data in run_curves.items():
+        color = colors[run_name]
+        df_dz = run_data["df_dz"]
+        df_lbg = run_data["df_lbg"]
+        df_dz_sorted = df_dz.sort_values("efficiency")
+        df_lbg_sorted = df_lbg.sort_values("efficiency")
+
+        axes[0, 0].plot(
+            df_lbg["cl_th"],
+            df_lbg["efficiency"],
+            linestyle="-",
+            color=color,
+            linewidth=2,
+            alpha=0.95,
+        )
+        axes[0, 0].plot(
+            df_lbg["cl_th"],
+            df_lbg["purity"],
+            linestyle=":",
+            color=color,
+            linewidth=2,
+            alpha=0.95,
+        )
+        (line_lbg,) = axes[0, 1].plot(
+            df_lbg_sorted["efficiency"],
+            df_lbg_sorted["purity"],
+            color=color,
+            linewidth=2.2,
+            alpha=0.95,
+        )
+        legend_handles.append(line_lbg)
+        legend_labels.append(run_name)
+
+        axes[1, 0].plot(
+            df_dz["cl_th"],
+            df_dz["efficiency"],
+            linestyle="-",
+            color=color,
+            linewidth=2,
+            alpha=0.95,
+        )
+        axes[1, 0].plot(
+            df_dz["cl_th"],
+            df_dz["purity"],
+            linestyle=":",
+            color=color,
+            linewidth=2,
+            alpha=0.95,
+        )
+        axes[1, 1].plot(
+            df_dz_sorted["efficiency"],
+            df_dz_sorted["purity"],
+            color=color,
+            linewidth=2.2,
+            alpha=0.95,
+        )
+
+    if contrast_curves is not None:
+        df_contrast_dz = contrast_curves["df_dz"].sort_values("efficiency")
+        df_contrast_lbg = contrast_curves["df_lbg"].sort_values("efficiency")
+
+        axes[0, 0].plot(
+            contrast_curves["df_lbg"]["cl_th"],
+            contrast_curves["df_lbg"]["efficiency"],
+            linestyle="-",
+            color=contrast_color,
+            linewidth=2.2,
+            alpha=0.95,
+        )
+        axes[0, 0].plot(
+            contrast_curves["df_lbg"]["cl_th"],
+            contrast_curves["df_lbg"]["purity"],
+            linestyle=":",
+            color=contrast_color,
+            linewidth=2.2,
+            alpha=0.95,
+        )
+        (line_contrast,) = axes[0, 1].plot(
+            df_contrast_lbg["efficiency"],
+            df_contrast_lbg["purity"],
+            color=contrast_color,
+            linewidth=2.8,
+            alpha=1.0,
+            zorder=6,
+        )
+        legend_handles.append(line_contrast)
+        legend_labels.append(contrast_label)
+
+        axes[1, 0].plot(
+            contrast_curves["df_dz"]["cl_th"],
+            contrast_curves["df_dz"]["efficiency"],
+            linestyle="-",
+            color=contrast_color,
+            linewidth=2.2,
+            alpha=0.95,
+        )
+        axes[1, 0].plot(
+            contrast_curves["df_dz"]["cl_th"],
+            contrast_curves["df_dz"]["purity"],
+            linestyle=":",
+            color=contrast_color,
+            linewidth=2.2,
+            alpha=0.95,
+        )
+        axes[1, 1].plot(
+            df_contrast_dz["efficiency"],
+            df_contrast_dz["purity"],
+            color=contrast_color,
+            linewidth=2.8,
+            alpha=1.0,
+            zorder=6,
+        )
+
+    axes[0, 0].set_xlabel("Confidence level " + r"$\tau$", fontsize=15)
+    axes[0, 0].set_ylabel("Percentage [%]", fontsize=15)
+    axes[0, 0].set_ylim(40, 102)
+    axes[0, 0].set_xlim(0, 1.0)
+    axes[0, 0].set_title("Contaminant Selection", fontsize=15)
+    axes[0, 0].xaxis.set_major_locator(plt.MultipleLocator(0.1))
+    axes[0, 0].xaxis.set_minor_locator(plt.MultipleLocator(0.02))
+    axes[0, 0].text(
+        0.98,
+        0.08,
+        "solid = efficiency, dotted = purity",
+        transform=axes[0, 0].transAxes,
+        ha="right",
+        fontsize=10,
+    )
+
+    axes[0, 1].set_xlabel("Efficiency [%]", fontsize=15)
+    axes[0, 1].set_ylabel("Purity [%]", fontsize=15)
+    axes[0, 1].set_title("Contaminant Selection", fontsize=15)
+    axes[0, 1].xaxis.set_major_locator(plt.MultipleLocator(10))
+    axes[0, 1].xaxis.set_minor_locator(plt.MultipleLocator(2))
+    axes[0, 1].set_ylim(70, 102)
+    axes[0, 1].set_xlim(40, 106)
+    axes[0, 1].legend(legend_handles, legend_labels, fontsize=11, loc="lower right")
+
+    axes[1, 0].set_xlabel("Confidence level " + r"$\tau$", fontsize=15)
+    axes[1, 0].set_ylabel("Percentage [%]", fontsize=15)
+    axes[1, 0].set_ylim(40, 102)
+    axes[1, 0].set_xlim(0, 1.0)
+    axes[1, 0].set_title("Redshift Performance", fontsize=15)
+    axes[1, 0].xaxis.set_major_locator(plt.MultipleLocator(0.1))
+    axes[1, 0].xaxis.set_minor_locator(plt.MultipleLocator(0.02))
+    axes[1, 0].text(
+        0.98,
+        0.08,
+        "solid = efficiency, dotted = purity",
+        transform=axes[1, 0].transAxes,
+        ha="right",
+        fontsize=10,
+    )
+
+    axes[1, 1].set_xlabel("Efficiency [%]", fontsize=15)
+    axes[1, 1].set_ylabel("Purity [%]", fontsize=15)
+    axes[1, 1].set_title("Redshift Performance", fontsize=15)
+    axes[1, 1].xaxis.set_major_locator(plt.MultipleLocator(10))
+    axes[1, 1].xaxis.set_minor_locator(plt.MultipleLocator(2))
+    axes[1, 1].set_ylim(70, 102)
+    axes[1, 1].set_xlim(40, 106)
+
+
+def plot_aug_method_comparison(
+    lbg_ingestor,
+    X_legacy,
+    X_ivar,
+    z_legacy,
+    z_ivar,
+    Y_legacy,
+    tids_legacy,
+    n_augment,
+    ivar_legacy=None,
+    ivar_ivar=None,
+    n_examples: int = 3,
+    rng=None,
+    blue_cut_aug=None,
+    save_path=None,
+):
+    """Side-by-side legacy vs ivar augmentation comparison on shared sources.
+
+    Both inputs are expected to be the **outputs** of ``augment_dataset`` with
+    ``shuffle=False`` and the same ``n_augment``, so that pair indices align.
+    For each example, we draw the original spectrum (offset down), the
+    redshift-shifted observed band (offset zero), and the augmented spectrum
+    (offset up) for legacy and ivar methods in adjacent columns.
+
+    Parameters
+    ----------
+    lbg_ingestor : LBGIngestor
+        Source of the wavelength grid and label metadata.
+    X_legacy, X_ivar : np.ndarray
+        Augmented spectra arrays from each method. Shape ``(N, nwave)``.
+    z_legacy, z_ivar : np.ndarray
+        Redshift arrays aligned with the spectra arrays.
+    Y_legacy : np.ndarray
+        One-hot labels from the legacy run (used to filter LBG-likes).
+    tids_legacy : np.ndarray
+        TARGETID array aligned with the legacy run.
+    n_augment : int
+        ``n_augment`` value used when calling ``augment_dataset``.
+    ivar_legacy, ivar_ivar : np.ndarray, optional
+        Per-row ivar arrays. ``ivar_ivar`` will be plotted as a 1-sigma
+        envelope around the augmented spectrum in the right column.
+    n_examples : int, optional
+        Number of randomly sampled example sources.
+    rng : np.random.Generator, optional
+        Random generator for reproducibility. Defaults to ``np.random.default_rng()``.
+    blue_cut_aug : float, optional
+        If provided, draws a vertical blue-cutoff line on both columns.
+    save_path : pathlib.Path or str, optional
+        If given, the figure is saved at this path.
+
+    Returns
+    -------
+    matplotlib.figure.Figure
+        The created figure.
+    """
+    if rng is None:
+        rng = np.random.default_rng()
+
+    is_lbg = lbg_ingestor.which_type(Y_legacy, ["LBG", "LAE", "LBGEA"])
+    idx_lbg = np.flatnonzero(is_lbg)
+    # Restrict to source-anchor indices (n == 0 within each augmentation block).
+    idx_anchor = idx_lbg[idx_lbg % n_augment == 0]
+    if idx_anchor.size == 0:
+        raise ValueError("No LBG-like anchor rows found in legacy outputs.")
+
+    chosen = rng.choice(
+        idx_anchor, size=min(n_examples, idx_anchor.size), replace=False
+    )
+
+    fig, axes = plt.subplots(
+        len(chosen), 2,
+        figsize=(13, 3.0 * len(chosen)),
+        sharex=True,
+    )
+    if len(chosen) == 1:
+        axes = axes.reshape(1, 2)
+
+    wave = lbg_ingestor.wave
+
+    for row_idx, anchor in enumerate(chosen):
+        # The first augmented row in the block is anchor + 1.
+        aug = anchor + 1
+        spec_type = lbg_ingestor.spectra_types[int(np.argmax(Y_legacy[anchor]))]
+        z0 = float(z_legacy[anchor])
+        za_legacy = float(z_legacy[aug])
+        za_ivar = float(z_ivar[aug])
+
+        rf_legacy = (1.0 + za_legacy) / (1.0 + z0)
+        rf_ivar = (1.0 + za_ivar) / (1.0 + z0)
+
+        for col_idx, (ax, X_aug, ivar_aug, rf, za, label) in enumerate([
+            (axes[row_idx, 0], X_legacy, ivar_legacy, rf_legacy, za_legacy, "legacy"),
+            (axes[row_idx, 1], X_ivar, ivar_ivar, rf_ivar, za_ivar, "ivar"),
+        ]):
+            ax.plot(
+                wave, X_legacy[anchor] - 10.0,
+                color="royalblue", lw=0.7,
+                label=fr"original $z_0$={z0:.3f}",
+            )
+            ax.plot(
+                wave * rf, X_legacy[anchor],
+                color="steelblue", lw=0.7,
+                label=fr"shifted to $z={za:.3f}$",
+            )
+            ax.plot(
+                wave, X_aug[aug] + 10.0,
+                color="crimson", lw=0.7,
+                label=fr"{label} aug. $z={za:.3f}$",
+            )
+            if ivar_aug is not None:
+                sigma = np.zeros_like(wave, dtype=float)
+                pos = ivar_aug[aug] > 0
+                sigma[pos] = 1.0 / np.sqrt(ivar_aug[aug][pos])
+                ax.fill_between(
+                    wave,
+                    X_aug[aug] + 10.0 - sigma,
+                    X_aug[aug] + 10.0 + sigma,
+                    color="crimson", alpha=0.2,
+                    label=r"$\pm\sigma$",
+                )
+            ax.axvline(
+                wave[0] * rf, color="limegreen", lw=1.5, ls="--", alpha=0.5,
+            )
+            ax.axvline(
+                wave[-1] * rf, color="limegreen", lw=1.5, ls="--", alpha=0.5,
+            )
+            if blue_cut_aug is not None:
+                ax.axvline(
+                    blue_cut_aug, color="navy", lw=1.5, ls=":", alpha=0.7,
+                    label=fr"blue cut {blue_cut_aug:.0f} A",
+                )
+            ax.axhline(-10, color="gray", lw=1, ls="--")
+            ax.axhline(0, color="gray", lw=1, ls="--")
+            ax.axhline(10, color="gray", lw=1, ls="--")
+            ax.set_xlim(lbg_ingestor.l_min, lbg_ingestor.l_max)
+            ax.grid(alpha=0.3)
+            if row_idx == 0:
+                ax.set_title(f"{label} method", fontsize=14)
+            if col_idx == 0:
+                ax.set_ylabel("Flux [arb]", fontsize=12)
+            ax.legend(
+                loc="upper right",
+                fontsize=8,
+                title=f"TID {tids_legacy[anchor]} ({spec_type})",
+                ncols=2,
+            )
+        axes[row_idx, 0].set_xlabel("WAVELENGTH [A]", fontsize=12)
+        axes[row_idx, 1].set_xlabel("WAVELENGTH [A]", fontsize=12)
+
+    fig.tight_layout()
+    if save_path is not None:
+        fig.savefig(save_path, dpi=200, bbox_inches="tight")
+    return fig
