@@ -839,20 +839,22 @@ def plot_aug_method_comparison(
     Y_legacy,
     tids_legacy,
     n_augment,
-    ivar_legacy=None,
+    ivar_source,
     ivar_ivar=None,
     n_examples: int = 3,
     rng=None,
     blue_cut_aug=None,
     save_path=None,
+    mask_color: str = "orange",
 ):
     """Side-by-side legacy vs ivar augmentation comparison on shared sources.
 
     Both inputs are expected to be the **outputs** of ``augment_dataset`` with
     ``shuffle=False`` and the same ``n_augment``, so that pair indices align.
-    For each example, we draw the original spectrum (offset down), the
-    redshift-shifted observed band (offset zero), and the augmented spectrum
-    (offset up) for legacy and ivar methods in adjacent columns.
+    Each example produces two stacked rows: the top row shows the original /
+    shifted / augmented flux for legacy (left) and ivar (right) methods; the
+    bottom row shows the corresponding ivar curves before vs after the shift,
+    with masked pixels (``ivar == 0``) highlighted as coloured bands.
 
     Parameters
     ----------
@@ -868,17 +870,23 @@ def plot_aug_method_comparison(
         TARGETID array aligned with the legacy run.
     n_augment : int
         ``n_augment`` value used when calling ``augment_dataset``.
-    ivar_legacy, ivar_ivar : np.ndarray, optional
-        Per-row ivar arrays. ``ivar_ivar`` will be plotted as a 1-sigma
-        envelope around the augmented spectrum in the right column.
+    ivar_source : np.ndarray
+        Per-row source ivar array (the original ivar for each anchor row).
+        Shape ``(N, nwave)``. Anchor rows of either method work; the function
+        only reads ``ivar_source[anchor]`` for ``anchor % n_augment == 0``.
+    ivar_ivar : np.ndarray, optional
+        Per-row ivar array returned by the ivar method. If given, used to
+        plot the augmented-row 1-sigma envelope and the post-shift ivar curve.
     n_examples : int, optional
         Number of randomly sampled example sources.
     rng : np.random.Generator, optional
         Random generator for reproducibility. Defaults to ``np.random.default_rng()``.
     blue_cut_aug : float, optional
-        If provided, draws a vertical blue-cutoff line on both columns.
+        If provided, draws a vertical blue-cutoff line on each panel.
     save_path : pathlib.Path or str, optional
         If given, the figure is saved at this path.
+    mask_color : str, optional
+        Colour used to highlight masked (``ivar == 0``) pixel runs.
 
     Returns
     -------
@@ -899,17 +907,36 @@ def plot_aug_method_comparison(
         idx_anchor, size=min(n_examples, idx_anchor.size), replace=False
     )
 
+    n_rows = 2 * len(chosen)
     fig, axes = plt.subplots(
-        len(chosen), 2,
-        figsize=(13, 3.0 * len(chosen)),
+        n_rows, 2,
+        figsize=(13, 2.6 * n_rows),
         sharex=True,
+        gridspec_kw={"height_ratios": [3, 1] * len(chosen)},
     )
-    if len(chosen) == 1:
+    if n_rows == 1:
         axes = axes.reshape(1, 2)
 
     wave = lbg_ingestor.wave
 
-    for row_idx, anchor in enumerate(chosen):
+    def _highlight_mask(ax, mask: np.ndarray, label: str | None = None) -> None:
+        """Shade contiguous runs of ``mask == True`` with ``mask_color``."""
+        if not np.any(mask):
+            return
+        m = mask.astype(int)
+        edges = np.diff(np.r_[0, m, 0])
+        starts = np.flatnonzero(edges == 1)
+        ends = np.flatnonzero(edges == -1)
+        first = True
+        for s, e in zip(starts, ends):
+            ax.axvspan(
+                wave[s], wave[min(e, len(wave) - 1)],
+                color=mask_color, alpha=0.15,
+                label=label if first else None,
+            )
+            first = False
+
+    for ex_idx, anchor in enumerate(chosen):
         # The first augmented row in the block is anchor + 1.
         aug = anchor + 1
         spec_type = lbg_ingestor.spectra_types[int(np.argmax(Y_legacy[anchor]))]
@@ -920,64 +947,102 @@ def plot_aug_method_comparison(
         rf_legacy = (1.0 + za_legacy) / (1.0 + z0)
         rf_ivar = (1.0 + za_ivar) / (1.0 + z0)
 
-        for col_idx, (ax, X_aug, ivar_aug, rf, za, label) in enumerate([
-            (axes[row_idx, 0], X_legacy, ivar_legacy, rf_legacy, za_legacy, "legacy"),
-            (axes[row_idx, 1], X_ivar, ivar_ivar, rf_ivar, za_ivar, "ivar"),
+        ivar_src = ivar_source[anchor]
+        mask_src = ivar_src <= 0.0
+
+        flux_row = 2 * ex_idx
+        ivar_row = 2 * ex_idx + 1
+
+        for col_idx, (rf, za, X_aug, ivar_aug_row, label) in enumerate([
+            (rf_legacy, za_legacy, X_legacy, None, "legacy"),
+            (rf_ivar, za_ivar,    X_ivar,
+             None if ivar_ivar is None else ivar_ivar[aug], "ivar"),
         ]):
-            ax.plot(
+            ax_flux = axes[flux_row, col_idx]
+            ax_ivar = axes[ivar_row, col_idx]
+
+            # ---- flux panel ----
+            ax_flux.plot(
                 wave, X_legacy[anchor] - 10.0,
                 color="royalblue", lw=0.7,
                 label=fr"original $z_0$={z0:.3f}",
             )
-            ax.plot(
+            ax_flux.plot(
                 wave * rf, X_legacy[anchor],
                 color="steelblue", lw=0.7,
                 label=fr"shifted to $z={za:.3f}$",
             )
-            ax.plot(
+            ax_flux.plot(
                 wave, X_aug[aug] + 10.0,
                 color="crimson", lw=0.7,
                 label=fr"{label} aug. $z={za:.3f}$",
             )
-            if ivar_aug is not None:
+            if ivar_aug_row is not None:
                 sigma = np.zeros_like(wave, dtype=float)
-                pos = ivar_aug[aug] > 0
-                sigma[pos] = 1.0 / np.sqrt(ivar_aug[aug][pos])
-                ax.fill_between(
+                pos = ivar_aug_row > 0
+                sigma[pos] = 1.0 / np.sqrt(ivar_aug_row[pos])
+                ax_flux.fill_between(
                     wave,
                     X_aug[aug] + 10.0 - sigma,
                     X_aug[aug] + 10.0 + sigma,
                     color="crimson", alpha=0.2,
                     label=r"$\pm\sigma$",
                 )
-            ax.axvline(
-                wave[0] * rf, color="limegreen", lw=1.5, ls="--", alpha=0.5,
-            )
-            ax.axvline(
-                wave[-1] * rf, color="limegreen", lw=1.5, ls="--", alpha=0.5,
-            )
+            _highlight_mask(ax_flux, mask_src, label="source mask")
+            for x in (wave[0] * rf, wave[-1] * rf):
+                ax_flux.axvline(x, color="limegreen", lw=1.5, ls="--", alpha=0.5)
             if blue_cut_aug is not None:
-                ax.axvline(
+                ax_flux.axvline(
                     blue_cut_aug, color="navy", lw=1.5, ls=":", alpha=0.7,
                     label=fr"blue cut {blue_cut_aug:.0f} A",
                 )
-            ax.axhline(-10, color="gray", lw=1, ls="--")
-            ax.axhline(0, color="gray", lw=1, ls="--")
-            ax.axhline(10, color="gray", lw=1, ls="--")
-            ax.set_xlim(lbg_ingestor.l_min, lbg_ingestor.l_max)
-            ax.grid(alpha=0.3)
-            if row_idx == 0:
-                ax.set_title(f"{label} method", fontsize=14)
+            ax_flux.axhline(-10, color="gray", lw=1, ls="--")
+            ax_flux.axhline(0, color="gray", lw=1, ls="--")
+            ax_flux.axhline(10, color="gray", lw=1, ls="--")
+            ax_flux.set_xlim(lbg_ingestor.l_min, lbg_ingestor.l_max)
+            ax_flux.grid(alpha=0.3)
+            if ex_idx == 0:
+                ax_flux.set_title(f"{label} method", fontsize=14)
             if col_idx == 0:
-                ax.set_ylabel("Flux [arb]", fontsize=12)
-            ax.legend(
+                ax_flux.set_ylabel("Flux [arb]", fontsize=12)
+            ax_flux.legend(
                 loc="upper right",
                 fontsize=8,
                 title=f"TID {tids_legacy[anchor]} ({spec_type})",
                 ncols=2,
             )
-        axes[row_idx, 0].set_xlabel("WAVELENGTH [A]", fontsize=12)
-        axes[row_idx, 1].set_xlabel("WAVELENGTH [A]", fontsize=12)
+
+            # ---- ivar panel ----
+            # The ivar of the augmented spectrum is the *observed-frame*
+            # detector envelope — it is not shifted in wavelength. Template
+            # fill noise is drawn directly from this curve.
+            ax_ivar.plot(
+                wave, ivar_src,
+                color="royalblue", lw=0.7,
+                label="source ivar (detector)",
+            )
+            if ivar_aug_row is not None:
+                ax_ivar.plot(
+                    wave, ivar_aug_row,
+                    color="crimson", lw=0.7, ls="--",
+                    label="augmented ivar",
+                )
+                _highlight_mask(
+                    ax_ivar, ivar_aug_row <= 0.0, label="aug. mask"
+                )
+            else:
+                _highlight_mask(ax_ivar, mask_src, label="source mask")
+            if blue_cut_aug is not None:
+                ax_ivar.axvline(
+                    blue_cut_aug, color="navy", lw=1.5, ls=":", alpha=0.7,
+                )
+            ax_ivar.set_xlim(lbg_ingestor.l_min, lbg_ingestor.l_max)
+            ax_ivar.set_yscale("log")
+            ax_ivar.grid(alpha=0.3, which="both")
+            if col_idx == 0:
+                ax_ivar.set_ylabel("ivar", fontsize=12)
+            ax_ivar.legend(loc="upper right", fontsize=8, ncols=2)
+            ax_ivar.set_xlabel("WAVELENGTH [A]", fontsize=12)
 
     fig.tight_layout()
     if save_path is not None:

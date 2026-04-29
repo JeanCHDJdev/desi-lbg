@@ -459,11 +459,15 @@ class ContrastiveLearning:
         n_batches = (n_samples + batch_size - 1) // batch_size  # ceil division
 
         val_losses = []
+        n_valids = []
         valid_fracs = []
         pos_counts = []
         pos_weights = []
 
-        permutation = self.rng.permutation(n_samples)
+        # Use a fixed permutation across epochs so val_loss measures only the
+        # change in model weights, not random changes in batch composition.
+        val_perm_rng = np.random.Generator(np.random.PCG64DXSM(self.seed))
+        permutation = val_perm_rng.permutation(n_samples)
 
         x_val_shuffled = x_val[permutation]
         y_val_shuffled = y_val.numpy()[permutation]
@@ -493,6 +497,11 @@ class ContrastiveLearning:
                 val_losses.append(float(val_loss))
 
                 stats = self._relationship_stats(relationships)
+                # Number of valid anchors (those with >=1 positive) in this batch.
+                # Used to weight val_loss across batches so the (smaller) last
+                # batch doesn't get the same weight as a full one.
+                batch_n = int(end_idx - start_idx)
+                n_valids.append(stats["valid_frac"] * batch_n)
                 valid_fracs.append(stats["valid_frac"])
                 pos_counts.append(stats["mean_pos_count"])
                 pos_weights.append(stats["mean_pos_weight"])
@@ -515,8 +524,16 @@ class ContrastiveLearning:
                 )
                 pbar.update(1)
 
+        total_valid = float(np.sum(n_valids))
+        if total_valid > 0:
+            weighted_val_loss = float(
+                np.sum(np.asarray(val_losses) * np.asarray(n_valids)) / total_valid
+            )
+        else:
+            weighted_val_loss = float(np.mean(val_losses))
+
         return {
-            "val_loss": float(np.mean(val_losses)),
+            "val_loss": weighted_val_loss,
             "valid_frac": float(np.mean(valid_fracs)),
             "mean_pos_count": float(np.mean(pos_counts)),
             "mean_pos_weight": float(np.mean(pos_weights)),

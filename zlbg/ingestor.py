@@ -147,7 +147,7 @@ class LBGIngestor:
         return bins, w
 
     def rebin(self, flux, ivar, w_grid):
-        """Rebin flux to the QuasarNet wavelength grid.
+        """Rebin flux and inverse variance to the wavelength grid.
 
         The process for rebinning flux is as follows. First, the flux is multiplied
         by the ivar. Then, each bin from the old wavelength grid is assigned to
@@ -222,6 +222,10 @@ class LBGIngestor:
         -------
         flux_out : numpy.ndarray
             Input flux renormalized for use with QuasarNet.
+        rms : numpy.ndarray
+            Per-spectrum rms used for normalization, shape ``(nspec, 1)``.
+            To keep ivar consistent with ``flux_out`` units, multiply the
+            input ivar by ``rms ** 2``.
         """
 
         # axis=1 corresponds to the rebinned spectral axis
@@ -231,7 +235,7 @@ class LBGIngestor:
 
         # Normalize by subtracting the weighted mean and dividing by the rms
         # as prescribed in the original QuasarNet paper.
-        return (flux - mean) / rms
+        return (flux - mean) / rms, rms
 
     def load_desi_coadd(self, filename, rows=None):
         """
@@ -303,7 +307,10 @@ class LBGIngestor:
         X_out = X_out[nonzero_weights]
         ivar_out = ivar_out[nonzero_weights]
 
-        X_out = self.renormalize(X_out, ivar_out)
+        X_out, rms = self.renormalize(X_out, ivar_out)
+        # Scale ivar so its units match the renormalized flux:
+        # X_renorm = (X - mean) / rms  =>  Var(X_renorm) = 1 / (ivar * rms^2)
+        ivar_out = ivar_out * (rms ** 2)
         return X_out, np.where(nonzero_weights)[0], ivar_out
 
     def read_data_desi(self, filename, truth=None, z_lim=2.1, verbose=False):
@@ -1076,11 +1083,10 @@ class LBGIngestor:
         shuffle=True,
         do_zscore=False,
         sigma_clip_level=None,
-        blend_window=50,
+        blend_window=300,
         method: str = "legacy",
         return_ivar: bool = False,
         blue_cut_aug: float | None = None,
-        ivar_floor: float = 1e-6,
     ):
         """
         Augment the dataset by shifting the redshift of LBG spectra and completing
@@ -1089,15 +1095,18 @@ class LBGIngestor:
         The ``method`` argument selects between augmentation backends:
 
         - ``"legacy"`` (default): the original window-based augmentation kept for
-          backward compatibility. ``ivar``, ``return_ivar``, ``blue_cut_aug``, and
-          ``ivar_floor`` are ignored.
-        - ``"ivar"``: ivar-aware augmentation. Per-pixel synthetic noise in the
-          template-fill region is drawn with a shape proportional to
-          ``1 / sqrt(ivar)`` (anchored per spectrum to the spectrum's empirical
-          noise via a MAD estimator), template amplitude is fit by ivar-weighted
-          least squares on the edge window, and an optional sharp blue-edge
-          cutoff (``blue_cut_aug``, in Angstroms) zeros augmented pixels below
-          that wavelength along with their ivar.
+          backward compatibility. ``ivar``, ``return_ivar``, and ``blue_cut_aug``
+          are ignored.
+        - ``"ivar"``: ivar-aware augmentation. The shifted observed flux is
+          kept untouched (it already carries the right detector noise); the
+          template-fill region receives Gaussian noise with std
+          ``1 / sqrt(ivar)`` drawn directly from the source's observed-frame
+          ivar. Masked pixels (``ivar == 0``) stay at zero flux and zero ivar,
+          so the augmented spectrum reproduces the source's observed-frame
+          mask. Template amplitude is fit by ivar-weighted least squares on
+          the seam edge window. An optional sharp blue-edge cutoff
+          (``blue_cut_aug``, in Angstroms) zeros source flux+ivar below that
+          wavelength before shifting.
 
         When ``return_ivar=True`` the call returns the per-row ivar array as a
         seventh element of the tuple. The default 6-tuple return is preserved
@@ -1167,15 +1176,47 @@ class LBGIngestor:
                 sigma_clip_level=sigma_clip_level,
                 blend_window=blend_window,
                 blue_cut_aug=blue_cut_aug,
-                ivar_floor=ivar_floor,
                 return_ivar=return_ivar,
             )
-        if method != "legacy":
-            raise ValueError(
-                f"Unknown augmentation method '{method}'. "
-                "Expected one of: 'legacy', 'ivar'."
+        elif method == "legacy":
+            return self._augment_dataset_legacy(
+                X=X,
+                Y=Y,
+                z=z,
+                depth=depth,
+                ivar=ivar,
+                tids=tids,
+                templates=templates,
+                wl_template=wl_template,
+                redshift_range=redshift_range,
+                n_windows=n_windows,
+                n_augment=n_augment,
+                shuffle=shuffle,
+                do_zscore=do_zscore,
+                sigma_clip_level=sigma_clip_level,
+                return_ivar=return_ivar,
+                blend_window=blend_window,
             )
 
+    def _augment_dataset_legacy(
+        self,
+        X,
+        Y,
+        z,
+        depth,
+        ivar,
+        tids,
+        templates,
+        wl_template,
+        redshift_range,
+        n_windows,
+        n_augment,
+        shuffle,
+        do_zscore,
+        sigma_clip_level,
+        return_ivar,
+        blend_window,
+    ):
         if n_augment == 1:
             ## z-score dataset if needed
             if do_zscore:
@@ -1458,30 +1499,6 @@ class LBGIngestor:
     # ivar-aware augmentation (new method)
     # ------------------------------------------------------------------
 
-    def _empirical_pixel_sigma(self, flux: np.ndarray) -> float:
-        """Estimate per-pixel noise std of a 1D spectrum from neighbour diffs.
-
-        Uses the MAD of first differences, scaled to match a Gaussian std:
-        ``sigma ~= MAD(diff) / (sqrt(2) * 0.6745)``. This is robust to
-        moderate outliers (sky-line residuals, cosmics) and to broad spectral
-        features since they vary slowly compared to noise.
-
-        Parameters
-        ----------
-        flux : np.ndarray
-            1D flux array.
-
-        Returns
-        -------
-        float
-            Estimated per-pixel noise std (in the same units as ``flux``).
-        """
-        diff = np.diff(flux)
-        if diff.size == 0:
-            return 0.0
-        mad = np.median(np.abs(diff - np.median(diff)))
-        return float(mad / (np.sqrt(2.0) * 0.6745) + 1e-30)
-
     def _augment_redshift_ivar(
         self,
         flux_orig: np.ndarray,
@@ -1491,159 +1508,121 @@ class LBGIngestor:
         z_old: float,
         z_new: float,
         blend_window: float,
-        ivar_floor: float,
         blue_cut_aug: float | None = None,
+        tid: int | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
-        """Redshift-shift one spectrum and fill the gap using ivar-aware noise.
+        """Shift the flux in redshift and stitch a noiseless template at the seam.
 
-        DESI per-pixel noise is set by the detector at fixed observed
-        wavelength, so we treat ``ivar_orig`` (on ``self.wave``) as the
-        observed-wavelength noise envelope for both the shifted and the
-        synthesised regions. Template amplitude is fit by ivar-weighted least
-        squares on the seam edge window, and synthesised pixels receive
-        Gaussian noise with std ``empirical_sigma * sqrt(median(ivar) / ivar)``
-        so the relative pixel-noise shape follows ``1 / sqrt(ivar)``.
+        ``ivar_orig`` is treated as a detector property and is **not** shifted
+        nor altered: it is returned as the output ivar. The shifted flux is
+        stitched to the template (rescaled to match the seam-window median
+        amplitude) via a cosine blend, and Gaussian noise drawn from
+        ``1/sqrt(ivar_orig)`` is added on the template-only side so the
+        synthetic region has the same per-pixel noise as the detector.
 
         Parameters
         ----------
-        flux_orig : np.ndarray
-            Input flux on ``self.wave``.
-        ivar_orig : np.ndarray
-            Input ivar on ``self.wave``.
-        spec_template : np.ndarray
-            Template flux on ``wl_template`` (rest-frame).
-        wl_template : np.ndarray
-            Rest-frame wavelength grid of the template.
+        flux_orig, ivar_orig : np.ndarray
+            Source flux and ivar on ``self.wave``.
+        spec_template, wl_template : np.ndarray
+            Noiseless rest-frame template and its wavelength grid.
         z_old, z_new : float
             Source redshift before / after the augmentation.
         blend_window : float
-            Width (in Angstroms) of the cosine blend at the seam.
-        ivar_floor : float
-            Minimum ivar to use when computing per-pixel sigma (avoids
-            division by zero or runaway noise on masked pixels).
-
-        Returns
-        -------
-        new_flux : np.ndarray
-            Augmented flux on ``self.wave``.
-        new_ivar : np.ndarray
-            Synthetic ivar for the augmented spectrum (kept equal to
-            ``ivar_orig`` in this model since the detector noise envelope is
-            anchored to observed wavelength).
+            Width (Angstroms) of the cosine seam blend (also used for the
+            amplitude match).
+        blue_cut_aug : float, optional
+            If set, zero source flux+ivar below this wavelength before
+            shifting; the cut region is filled by template+noise.
         """
         wave = self.wave
-        redshift_factor = (1.0 + z_new) / (1.0 + z_old)
-        new_wave = wave * redshift_factor
+        factor = (1.0 + z_new) / (1.0 + z_old)
+        new_wave = wave * factor
 
-        # Keep the *unmodified* observed-frame ivar for the noise envelope:
-        # it tells us the detector noise level at each observed wavelength
-        # (camera edges, sky lines), which is what we want for any pixel that
-        # ends up filled by the template after the shift.
-        ivar_for_noise = ivar_orig
-
-        # Optional pre-shift blue cut: zero flux+ivar on the *original* below
-        # the cutoff so that, after shifting, those pixels behave like
-        # "no observation" (and get filled by the template, not by a
-        # deterministic zero block that PCA could latch onto).
         if blue_cut_aug is not None:
-            pre_cut = wave < blue_cut_aug
-            if np.any(pre_cut):
-                flux_orig = np.where(pre_cut, 0.0, flux_orig)
-                ivar_orig = np.where(pre_cut, 0.0, ivar_orig)
+            # Mask only the flux so the noisy bluest pixels don't pollute the
+            # seam LS fit nor the shifted-flux interpolation. ivar is a
+            # detector property and stays untouched.
+            flux_orig = np.where(wave < blue_cut_aug, 0.0, flux_orig)
 
-        # Map shifted-and-resampled flux/ivar onto the target observed grid.
-        # Validity is defined from the shifted ivar so that "outside the
-        # shifted grid" and "below the pre-cut" collapse into a single
-        # "no observation" notion.
+        # Shifted observed flux on the target grid; template on the same grid.
         shifted_flux = np.interp(wave, new_wave, flux_orig, left=0.0, right=0.0)
-        shifted_ivar = np.interp(wave, new_wave, ivar_orig, left=0.0, right=0.0)
-        valid_obs = shifted_ivar > 0.0
 
-        template_obs = np.interp(
-            wave,
-            wl_template * (1.0 + z_new),
-            spec_template,
-            left=0.0,
-            right=0.0,
+        # Effective observed-frame edges: the shifted blue cut becomes the
+        # blue edge of the "valid" (observed) region, so the [wave[0],
+        # blue_cut_aug*factor] range is filled with template instead of zero.
+        blue_edge = float(new_wave[0])
+        red_edge = float(new_wave[-1])
+        if blue_cut_aug is not None:
+            blue_edge = max(blue_edge, float(blue_cut_aug) * factor)
+        valid = (wave >= blue_edge) & (wave <= red_edge)
+
+        template = np.interp(
+            wave, wl_template * (1.0 + z_new), spec_template, left=0.0, right=0.0
         )
 
-        # ivar-weighted least-squares amplitude fit on the edge / seam region.
-        # We fit only inside the overlap so the template matches the spectrum.
-        if redshift_factor <= 1.0:
-            seam = np.max(new_wave)
-            edge_mask = (
-                valid_obs & (wave >= seam - max(blend_window, 1.0)) & (wave <= seam)
+        # Build seam masks: a blue seam exists if there is any template-only
+        # region below blue_edge; a red seam if there is any above red_edge.
+        seams = []
+        if blue_edge > wave[0]:
+            lo, hi = blue_edge, blue_edge + blend_window
+            seams.append(("blue", lo, hi, valid & (wave >= lo) & (wave <= hi)))
+        if red_edge < wave[-1]:
+            lo, hi = red_edge - blend_window, red_edge
+            seams.append(("red", lo, hi, valid & (wave >= lo) & (wave <= hi)))
+
+        # Amplitude match: single ivar-weighted LS fit of template to shifted
+        # flux using all seam pixels combined.
+        if seams:
+            seam_union = np.zeros_like(valid)
+            for _, _, _, m in seams:
+                seam_union |= m
+            w_seam = ivar_orig[seam_union]
+            f_seam = shifted_flux[seam_union]
+            t_seam = template[seam_union]
+            denom = float(np.sum(w_seam * t_seam * t_seam))
+            scale = (
+                float(np.sum(w_seam * f_seam * t_seam) / denom)
+                if denom > 0.0
+                else 1.0
             )
-        else:
-            seam = np.min(new_wave)
-            edge_mask = (
-                valid_obs & (wave >= seam) & (wave <= seam + max(blend_window, 1.0))
+            template = template * scale
+
+        sigma = np.zeros_like(wave)
+        ok = ivar_orig > 0.0
+        if not np.all(ok):
+            print(
+                f"[TARGETID={tid}] {np.sum(~ok)} pixels with zero ivar will be "
+                "filled with zero flux and zero ivar in the augmented spectrum"
             )
+        sigma[ok] = 1.0 / np.sqrt(ivar_orig[ok])
+        fill = template + self.rng.normal(0.0, 1.0, size=wave.shape) * sigma
+        fill[~ok] = 0.0
 
-        # ivar-weighted least-squares amplitude on the seam edge window.
-        # ``shifted_flux`` is finite everywhere (np.interp returns 0 outside),
-        # so no NaN-safety dance is needed; weights restrict the fit to the
-        # observed/overlap region.
-        weights = np.where(edge_mask, np.maximum(shifted_ivar, 0.0), 0.0)
-        denom = float(np.sum(weights * template_obs ** 2))
-        if denom > 0.0:
-            scale = float(np.sum(weights * shifted_flux * template_obs) / denom)
-            if not np.isfinite(scale):
-                scale = 1.0
-        else:
-            scale = 1.0
-        template_obs = template_obs * scale
-
-        # Per-pixel noise envelope: shape ~ 1/sqrt(ivar), anchored to the
-        # empirical pixel-noise of this spectrum. We use the *original* (pre-
-        # cut, unshifted) ivar evaluated on the observed grid: this is the
-        # detector noise level at each observed wavelength, which is the
-        # right envelope for both observed and template-filled pixels. We
-        # cap the inflation ratio so isolated tiny-ivar pixels (sky lines,
-        # chip gaps) don't produce huge spikes.
-        emp_sigma = self._empirical_pixel_sigma(flux_orig)
-        med_ivar = float(np.median(np.maximum(ivar_for_noise, ivar_floor)))
-        # Cap noise at 5x the median empirical sigma per pixel.
-        max_inflation_sq = 25.0
-        ivar_safe = np.maximum(ivar_for_noise, med_ivar / max_inflation_sq)
-        sigma_pix = emp_sigma * np.sqrt(med_ivar / ivar_safe)
-        noise = self.rng.normal(0.0, 1.0, size=wave.shape) * sigma_pix
-
-        # Combine: observed where valid, else (template + noise). Cosine blend
-        # in the seam window for the side that has both contributions.
-        new_flux = np.where(valid_obs, shifted_flux, template_obs + noise)
-
+        new_flux = np.where(valid, shifted_flux, fill)
         if blend_window > 0.0:
-            if redshift_factor <= 1.0:
-                blend_lo, blend_hi = seam - blend_window, seam
-            else:
-                blend_lo, blend_hi = seam, seam + blend_window
-            blend_mask = valid_obs & (wave >= blend_lo) & (wave <= blend_hi)
-            if np.any(blend_mask):
-                t = (wave[blend_mask] - blend_lo) / (blend_hi - blend_lo)
-                if redshift_factor <= 1.0:
-                    # near upper edge: weight observed -> template as we
-                    # approach the seam.
+            for side, lo, hi, m in seams:
+                t = (wave[m] - lo) / blend_window
+                # w_obs goes 0 (template side) -> 1 (observed side).
+                if side == "red":
                     w_obs = 0.5 * (1.0 + np.cos(np.pi * t))
-                else:
+                else:  # blue seam: lo is the observed-side edge
                     w_obs = 0.5 * (1.0 - np.cos(np.pi * t))
-                new_flux[blend_mask] = (
-                    w_obs * shifted_flux[blend_mask]
-                    + (1.0 - w_obs) * (template_obs[blend_mask] + noise[blend_mask])
-                )
+                blended = w_obs * shifted_flux[m] + (1.0 - w_obs) * fill[m]
+                # The cosine blend mixes two independent noise realizations
+                # (source noise in shifted_flux, freshly drawn noise in fill),
+                # giving a per-pixel variance of (w^2 + (1-w)^2) * sigma^2,
+                # which is < sigma^2 inside the seam 
+                # (e.g for w=0.5 we have a variance of 0.5sigma^2 instead of sigma^2).
+                # Add an independent compensating term so total variance matches
+                # 1/ivar_orig and stays consistent with the (untouched) output ivar.
+                comp_var = (2.0 * w_obs * (1.0 - w_obs)) * (sigma[m] ** 2)
+                blended = blended + self.rng.normal(
+                    0.0, 1.0, size=blended.shape
+                ) * np.sqrt(comp_var)
+                new_flux[m] = blended
 
-        # Final guard: any residual non-finite value collapses to 0 rather
-        # than poisoning downstream consumers (PCA, network training).
-        if not np.all(np.isfinite(new_flux)):
-            new_flux = np.nan_to_num(new_flux, nan=0.0, posinf=0.0, neginf=0.0)
-
-        # Return the ivar that matches the noise actually present in the
-        # augmented spectrum: the same envelope used to inject noise into the
-        # template-filled region (anchored to observed-frame ivar). This way
-        # the diagnostic envelope is well-defined across the full grid and
-        # below the blue cut.
-        new_ivar = 1.0 / np.maximum(sigma_pix ** 2, 1e-30)
-        return new_flux, new_ivar
+        return new_flux, ivar_orig.copy()
 
     def _augment_dataset_ivar(
         self,
@@ -1660,9 +1639,8 @@ class LBGIngestor:
         shuffle=True,
         do_zscore=False,
         sigma_clip_level=None,
-        blend_window=50.0,
+        blend_window=300.0,
         blue_cut_aug: float | None = None,
-        ivar_floor: float = 1e-6,
         return_ivar: bool = False,
     ):
         """ivar-aware augmentation backend. See :meth:`augment_dataset`."""
@@ -1730,8 +1708,8 @@ class LBGIngestor:
                     z_old=float(z[src]),
                     z_new=float(z_draw[k]),
                     blend_window=blend_window,
-                    ivar_floor=ivar_floor,
                     blue_cut_aug=blue_cut_aug,
+                    tid=tids[src],
                 )
                 X_lbg_out[k] = new_flux
                 ivar_lbg_out[k] = new_ivar
