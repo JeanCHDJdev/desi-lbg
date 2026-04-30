@@ -7,6 +7,51 @@ LBG_LIKE_TYPES: tuple[str, ...] = ("LBG", "LBGEA", "LAE")
 CONTAMINANT_TYPES: tuple[str, ...] = ("QSO", "ELG")
 CONTRACTED_SPECTRA_TYPES: list[str] = ["UNKNOWN", "ELG", "QSO", "LBG", "BAD"]
 
+DEFAULT_KNN_CONFIG: dict[str, object] = {
+    "n_neighbors": 40,
+    "weights": "distance",
+    "metric": "cosine",
+    "algorithm": "auto",
+    "leaf_size": 30,
+    "p": 2,
+    "embed_layer": "repr",
+}
+
+DEFAULT_CLASSIFIER_CONFIG: dict[str, object] = {
+    "epochs": 30,
+    "batch_size": 256,
+    "learning_rate": 1e-3,
+    "early_stopping_patience": 8,
+    "hidden_dims": [128, 64],
+    "dropout": 0.3,
+    "l2": 1e-4,
+    # one of: "inverse_freq" (cap-clipped, current default),
+    # "balanced" (sklearn-style, uncapped), "none" (no weighting)
+    "class_weight_strategy": "inverse_freq",
+    "class_weight_cap": 10.0,
+    "embed_layer": "repr",
+    # one of: "cross_entropy" (default) | "focal" (Lin et al. 2017,
+    # focuses gradient on hard / minority examples).
+    "loss_type": "cross_entropy",
+    "focal_gamma": 2.0,
+}
+
+DEFAULT_CONTRASTIVE_TRAIN_CONFIG: dict[str, object] = {
+    "epochs": 30,
+    "batch_size": 512,
+    "learning_rate": 2e-3,
+    "early_stopping_patience": 8,
+    "balanced_batches": False,
+    "balanced_n_zbins": 8,
+}
+
+DEFAULT_QUASARNET_CONFIG: dict[str, object] = {
+    "nb_boxes": 40,
+    "epochs": 50,
+    "batch_size": 64,
+    "early_stopping_patience": 6,
+}
+
 VI_SPECTYPE_TYPES: list[str] = [
     "UNKNOWN",
     "BAD",

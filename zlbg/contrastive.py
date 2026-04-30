@@ -106,9 +106,51 @@ class ContrastiveLearning:
             "mean_pos_weight": float(mean_pos_weight),
         }
 
+    @staticmethod
+    def _alignment_uniformity(embeddings, relationships, t: float = 2.0):
+        """Wang & Isola (2020) alignment / uniformity diagnostics.
+
+        Both metrics assume L2-normalized embeddings (true here -- the encoder
+        applies a final ``L2Normalize`` layer).
+
+        - alignment = E_pos ||z_i - z_j||^2 averaged over positive pairs
+          (off-diagonal, ``relationships > 0``). Lower is better (positives
+          cluster).
+        - uniformity = log E_all exp(-t * ||z_i - z_j||^2) over all
+          off-diagonal pairs. Lower is better (embeddings spread on the
+          sphere). Standard ``t = 2``.
+
+        Returns
+        -------
+        (alignment, uniformity) : tuple[float, float]
+            NaN for alignment if no positive pairs are present in the batch.
+        """
+        emb = embeddings.numpy() if hasattr(embeddings, "numpy") else np.asarray(embeddings)
+        rel = relationships.numpy() if hasattr(relationships, "numpy") else np.asarray(relationships)
+        n = emb.shape[0]
+        if n < 2:
+            return float("nan"), float("nan")
+        # Embeddings are L2-normalized -> ||a-b||^2 = 2 - 2 a.b
+        sq_dists = np.maximum(2.0 - 2.0 * (emb @ emb.T), 0.0)
+        eye = np.eye(n, dtype=bool)
+        pos_mask = (rel > 0) & ~eye
+        alignment = (
+            float(np.mean(sq_dists[pos_mask])) if pos_mask.any() else float("nan")
+        )
+        off_diag = ~eye
+        uniformity = float(np.log(np.mean(np.exp(-t * sq_dists[off_diag]))))
+        return alignment, uniformity
+
     def supcon_loss(self, embeddings, relationships):
         """
         Weighted supervised contrastive loss.
+
+        Implementation notes:
+        - The diagonal of the similarity matrix is masked to ``-inf`` so it
+          contributes zero to ``logsumexp`` (otherwise ``exp(0)=1`` leaks
+          into the denominator after a multiplicative mask).
+        - We use ``tf.reduce_logsumexp`` for numerical stability instead of
+          ``log(sum(exp(.)))``.
 
         Args:
             embeddings: [B, D] embeddings
@@ -121,19 +163,22 @@ class ContrastiveLearning:
         z = tf.math.l2_normalize(embeddings, axis=1)
         sim = tf.matmul(z, z, transpose_b=True) / self.temperature
 
-        mask = 1.0 - tf.eye(batch_size)
-        sim = (sim - tf.reduce_max(sim, axis=1, keepdims=True)) * mask
+        diag_mask = tf.eye(batch_size, dtype=tf.bool)
+        neg_inf = tf.fill(tf.shape(sim), tf.cast(-1e9, sim.dtype))
+        # exclude self-similarity from logits entirely
+        logits = tf.where(diag_mask, neg_inf, sim)
 
-        exp_sim = tf.exp(sim)
-        log_prob = sim - tf.math.log(
-            tf.reduce_sum(exp_sim, axis=1, keepdims=True) + 1e-10
-        )
-        rel = relationships * mask
+        log_denom = tf.reduce_logsumexp(logits, axis=1, keepdims=True)
+        log_prob = logits - log_denom  # diagonal entries -> -inf, killed by rel
+
+        off_diag = 1.0 - tf.cast(diag_mask, sim.dtype)
+        rel = relationships * off_diag
         rel_sum = tf.reduce_sum(rel, axis=1, keepdims=True)
         reln = rel / (rel_sum + 1e-10)
 
+        # rel is 0 on the diagonal so the -inf log_prob is masked out.
         loss_per_sample = -tf.reduce_sum(reln * log_prob, axis=1)
-        valid = tf.squeeze(rel_sum > 0)
+        valid = tf.squeeze(rel_sum > 0, axis=1)
         loss = tf.reduce_mean(tf.boolean_mask(loss_per_sample, valid))
 
         return loss
@@ -191,6 +236,83 @@ class ContrastiveLearning:
 
         return relationships
 
+    def _build_balanced_pools(
+        self, y: np.ndarray, z: np.ndarray, n_zbins: int
+    ) -> list[np.ndarray]:
+        """Group sample indices into (class, z-bin) cells.
+
+        Non-LBG-like classes are kept as single-cell pools (no z-binning) since
+        their redshift distributions are unrelated to the contrastive signal.
+
+        Returns
+        -------
+        list[np.ndarray]
+            One array of indices per non-empty cell. Pools are flattened in a
+            stable, deterministic order.
+        """
+        labels = np.argmax(y, axis=1) if y.ndim > 1 else y.astype(int)
+        is_lbg = self.ingestor.which_type(labels, types=["LBG", "LBGEA", "LAE"])
+        is_lbg = np.asarray(is_lbg).astype(bool)
+
+        z_arr = np.asarray(z, dtype=float)
+        # Build z-bins from LBG-like rows only -- contaminants don't have a
+        # meaningful redshift in the same range and would skew quantiles.
+        if np.any(is_lbg):
+            z_lbg = z_arr[is_lbg]
+            edges = np.quantile(z_lbg, np.linspace(0.0, 1.0, n_zbins + 1))
+            edges[0] = -np.inf
+            edges[-1] = np.inf
+        else:
+            edges = np.array([-np.inf, np.inf])
+
+        pools: list[np.ndarray] = []
+        for cls in np.unique(labels):
+            cls_mask = labels == cls
+            if not is_lbg[cls_mask].any():
+                # contaminant class -> single pool
+                idx = np.flatnonzero(cls_mask)
+                if idx.size > 0:
+                    pools.append(idx)
+                continue
+            # LBG-like class -> one pool per z-bin
+            for b in range(len(edges) - 1):
+                mask = cls_mask & (z_arr >= edges[b]) & (z_arr < edges[b + 1])
+                idx = np.flatnonzero(mask)
+                if idx.size > 0:
+                    pools.append(idx)
+        return pools
+
+    def _iter_balanced_batches(
+        self,
+        pools: list[np.ndarray],
+        batch_size: int,
+        n_batches: int,
+    ):
+        """Yield batches drawing roughly equally from each (class, z-bin) pool.
+
+        Each pool contributes ``batch_size // len(pools)`` indices per batch
+        (with replacement when the pool is smaller than that quota); the
+        remainder is filled by sampling pools uniformly.
+        """
+        n_pools = len(pools)
+        per_pool = max(1, batch_size // n_pools)
+        for _ in range(n_batches):
+            chunks = []
+            for pool in pools:
+                replace = pool.size < per_pool
+                chunks.append(self.rng.choice(pool, size=per_pool, replace=replace))
+            batch = np.concatenate(chunks)
+            if batch.size > batch_size:
+                batch = self.rng.choice(batch, size=batch_size, replace=False)
+            elif batch.size < batch_size:
+                fill = self.rng.integers(0, n_pools, size=batch_size - batch.size)
+                extras = np.concatenate(
+                    [self.rng.choice(pools[k], size=1) for k in fill]
+                )
+                batch = np.concatenate([batch, extras])
+            self.rng.shuffle(batch)
+            yield batch
+
     def train(
         self,
         ## training data
@@ -210,6 +332,9 @@ class ContrastiveLearning:
         weight_matrix,
         delta_z,
         sigma_z,
+        ## sampling
+        balanced_batches=False,
+        balanced_n_zbins=8,
         ## debug
         verbosity=True,
         diagnostics_dir=None,
@@ -251,18 +376,31 @@ class ContrastiveLearning:
         n_batches = n_samples // batch_size
 
         base_lr = float(learning_rate)
+
+        # hardcoded warmup
+        WARMUP_EPOCHS = 3
+        warmup_steps = WARMUP_EPOCHS * n_batches
         if verbosity:
-            self.logger.info("LR: constant %.2e", base_lr)
-        optimizer = Adam(learning_rate=base_lr)
+            self.logger.info(
+                "LR: linear warmup 0 -> %.2e over %d epochs (%d steps), "
+                "then constant (clipnorm=1.0)",
+                base_lr, WARMUP_EPOCHS, warmup_steps,
+            )
+        optimizer = Adam(learning_rate=0.0, clipnorm=1.0)
+        global_step = 0
         losses = {
             "train_loss": [],
             "val_loss": [],
             "train_valid_frac": [],
             "train_mean_pos_count": [],
             "train_mean_pos_weight": [],
+            "train_alignment": [],
+            "train_uniformity": [],
             "val_valid_frac": [],
             "val_mean_pos_count": [],
             "val_mean_pos_weight": [],
+            "val_alignment": [],
+            "val_uniformity": [],
         }
 
         ## artificial model checkpointing for best validation loss
@@ -302,6 +440,22 @@ class ContrastiveLearning:
             else:
                 self.logger.info("No redshift weighting will be applied.")
 
+        # Pre-compute per-class / per-(class, z-bin) index pools used by the
+        # optional class+z-bin balanced sampler.
+        y_np = y.numpy() if hasattr(y, "numpy") else np.asarray(y)
+        z_np = z if isinstance(z, np.ndarray) else np.asarray(z)
+        balanced_pools = None
+        if balanced_batches:
+            balanced_pools = self._build_balanced_pools(
+                y_np, z_np, n_zbins=balanced_n_zbins
+            )
+            if verbosity:
+                self.logger.info(
+                    "Class+z-bin balanced sampler enabled (n_zbins=%d, %d non-empty cells)",
+                    balanced_n_zbins,
+                    len(balanced_pools),
+                )
+
         for epoch in range(epochs):
             epoch_losses = {
                 "train_loss": [],
@@ -309,27 +463,56 @@ class ContrastiveLearning:
                 "train_valid_frac": [],
                 "train_mean_pos_count": [],
                 "train_mean_pos_weight": [],
+                "train_alignment": [],
+                "train_uniformity": [],
                 "val_valid_frac": [],
                 "val_mean_pos_count": [],
                 "val_mean_pos_weight": [],
+                "val_alignment": [],
+                "val_uniformity": [],
             }
 
-            indices = self.rng.permutation(n_samples)
-            x_shuffle = x[indices]
-            y_shuffle = y.numpy()[indices]
-            z_shuffle = z[indices]
+            if balanced_batches:
+                # Each batch is built by drawing roughly ``batch_size /
+                # n_pools`` indices from each (class, z-bin) cell with
+                # replacement -- guarantees roughly flat (class, z-bin)
+                # coverage *per batch*, which stabilises ``valid_frac`` and
+                # ``mean_pos_count`` across batches.
+                batch_index_iter = self._iter_balanced_batches(
+                    pools=balanced_pools,
+                    batch_size=batch_size,
+                    n_batches=n_batches,
+                )
+                x_shuffle = x
+                y_shuffle = y_np
+                z_shuffle = z_np
+            else:
+                indices = self.rng.permutation(n_samples)
+                x_shuffle = x[indices]
+                y_shuffle = y_np[indices]
+                z_shuffle = z_np[indices]
+                batch_index_iter = None
 
             last_train_batch = None
             with tqdm(total=n_batches, desc="Training") as pbar:
                 for i in range(n_batches):
-                    start_idx = i * batch_size
-                    end_idx = (i + 1) * batch_size
-
-                    batch_x = x_shuffle[start_idx:end_idx]
-                    batch_y = y_shuffle[start_idx:end_idx]
-                    batch_z = z_shuffle[start_idx:end_idx]
+                    if batch_index_iter is not None:
+                        idx = next(batch_index_iter)
+                        batch_x = x_shuffle[idx]
+                        batch_y = y_shuffle[idx]
+                        batch_z = z_shuffle[idx]
+                    else:
+                        start_idx = i * batch_size
+                        end_idx = (i + 1) * batch_size
+                        batch_x = x_shuffle[start_idx:end_idx]
+                        batch_y = y_shuffle[start_idx:end_idx]
+                        batch_z = z_shuffle[start_idx:end_idx]
 
                     with tf.GradientTape() as tape:
+                        # Encoder returns a single tensor (the projection /
+                        # embeddings). The 'representation' (pre-projection)
+                        # is exposed through ``get_representation_model`` for
+                        # downstream tasks but is not used by the SupCon loss.
                         embeddings = model(batch_x, training=True)
                         batch_y = tf.cast(batch_y, tf.int32)
 
@@ -342,8 +525,16 @@ class ContrastiveLearning:
                         )
                         loss = self.supcon_loss(embeddings, relationships)
 
+                    # Apply warmup LR schedule before stepping.
+                    if global_step < warmup_steps:
+                        lr_now = base_lr * float(global_step + 1) / float(warmup_steps)
+                        optimizer.learning_rate.assign(lr_now)
+                    elif global_step == warmup_steps:
+                        optimizer.learning_rate.assign(base_lr)
+
                     gradients = tape.gradient(loss, model.trainable_variables)
                     optimizer.apply_gradients(zip(gradients, model.trainable_variables))
+                    global_step += 1
 
                     epoch_losses["train_loss"].append(float(loss))
 
@@ -352,6 +543,10 @@ class ContrastiveLearning:
                     epoch_losses["train_mean_pos_count"].append(stats["mean_pos_count"])
                     epoch_losses["train_mean_pos_weight"].append(stats["mean_pos_weight"])
 
+                    align, unif = self._alignment_uniformity(embeddings, relationships)
+                    epoch_losses["train_alignment"].append(align)
+                    epoch_losses["train_uniformity"].append(unif)
+
                     is_lbg_b = self.ingestor.which_type(
                         batch_y, types=["LBG", "LBGEA", "LAE"]
                     )
@@ -359,6 +554,9 @@ class ContrastiveLearning:
                         "embeddings": embeddings.numpy(),
                         "relationships": relationships.numpy(),
                         "is_lbg": np.asarray(is_lbg_b).astype(bool),
+                        "labels": np.asarray(batch_y).astype(int),
+                        "z": np.asarray(batch_z, dtype=float),
+                        "class_names": list(self.ingestor.spectra_types),
                     }
 
                     pbar.set_postfix(
@@ -397,6 +595,8 @@ class ContrastiveLearning:
                 epoch_losses["val_valid_frac"].append(val_stats["valid_frac"])
                 epoch_losses["val_mean_pos_count"].append(val_stats["mean_pos_count"])
                 epoch_losses["val_mean_pos_weight"].append(val_stats["mean_pos_weight"])
+                epoch_losses["val_alignment"].append(val_stats["alignment"])
+                epoch_losses["val_uniformity"].append(val_stats["uniformity"])
 
             for key in losses.keys():
                 if isinstance(epoch_losses[key], list) and len(epoch_losses[key]) > 0:
@@ -463,6 +663,8 @@ class ContrastiveLearning:
         valid_fracs = []
         pos_counts = []
         pos_weights = []
+        alignments = []
+        uniformities = []
 
         # Use a fixed permutation across epochs so val_loss measures only the
         # change in model weights, not random changes in batch composition.
@@ -506,6 +708,10 @@ class ContrastiveLearning:
                 pos_counts.append(stats["mean_pos_count"])
                 pos_weights.append(stats["mean_pos_weight"])
 
+                align, unif = self._alignment_uniformity(embeddings, relationships)
+                alignments.append(align)
+                uniformities.append(unif)
+
                 is_lbg_b = self.ingestor.which_type(
                     batch_y, types=["LBG", "LBGEA", "LAE"]
                 )
@@ -513,6 +719,9 @@ class ContrastiveLearning:
                     "embeddings": embeddings.numpy(),
                     "relationships": relationships.numpy(),
                     "is_lbg": np.asarray(is_lbg_b).astype(bool),
+                    "labels": np.asarray(batch_y).astype(int),
+                    "z": np.asarray(batch_z, dtype=float),
+                    "class_names": list(self.ingestor.spectra_types),
                 }
 
                 pbar.set_postfix(
@@ -537,6 +746,8 @@ class ContrastiveLearning:
             "valid_frac": float(np.mean(valid_fracs)),
             "mean_pos_count": float(np.mean(pos_counts)),
             "mean_pos_weight": float(np.mean(pos_weights)),
+            "alignment": float(np.nanmean(alignments)) if len(alignments) else float("nan"),
+            "uniformity": float(np.mean(uniformities)) if len(uniformities) else float("nan"),
             "last_batch": last_val_batch,
         }
 
@@ -594,24 +805,51 @@ def backbone(input_shape, reg_conv=0, verbosity=False) -> Model:
     X = Activation("relu", name="fc_activation")(X)
     return X_input, X
 
-def twin_encoder(input_shape, reg_conv=0, verbosity=False) -> Model:
+def twin_encoder(input_shape, reg_conv=0, proj_dim=64, verbosity=False) -> Model:
     """
-    Encoder model for contrastive learning
+    Encoder model for contrastive learning.
+
+    The body of the network (``backbone``) ends in a layer named
+    ``fc_activation`` whose output is the *representation* used downstream
+    (kNN regressor, classifier head). On top of it sits a 2-layer MLP
+    *projection head* whose L2-normalized output is the model's main output
+    -- this is what the SupCon loss operates on.
+
+    To get the pre-projection representation from a built encoder, use
+    :func:`get_representation_model`.
+
+    Parameters
+    ----------
+    input_shape : tuple
+        Spectral input shape, e.g. ``(nbins, 1)``.
+    reg_conv : float
+        L2 regularisation strength on conv / dense kernels.
+    proj_dim : int
+        Output dimensionality of the projection head (the SupCon embedding).
     """
-    ## above is QuasarNET
-    X_input, X = backbone(input_shape, reg_conv=reg_conv, verbosity=verbosity)
+    X_input, h = backbone(input_shape, reg_conv=reg_conv, verbosity=verbosity)
+    # h is the representation (post-BN, post-ReLU) and is named
+    # ``fc_activation`` inside ``backbone``. Used for downstream linear/MLP
+    # probes and the kNN regressor.
 
-    X = Dropout(0.3)(X)
-
-    embeddings = Dense(
-        128,
+    # 2-layer MLP projection head used only for the contrastive loss.
+    z = Dense(
+        h.shape[-1],
         activation=None,
-        name="proj_fc3",
+        name="proj_fc1",
         kernel_regularizer=regularizers.l2(reg_conv),
-    )(X)
-    embeddings = Lambda(lambda x: tf.math.l2_normalize(x, axis=1), name="embeddings")(
-        embeddings
-    )
+    )(h)
+    z = BatchNormalization(name="proj_bn")(z)
+    z = Activation("relu", name="proj_relu")(z)
+    z = Dense(
+        proj_dim,
+        activation=None,
+        name="proj_fc2",
+        kernel_regularizer=regularizers.l2(reg_conv),
+    )(z)
+    embeddings = Lambda(
+        lambda t: tf.math.l2_normalize(t, axis=1), name="embeddings"
+    )(z)
 
     model = Model(inputs=X_input, outputs=embeddings, name="Encoder")
 
@@ -619,6 +857,18 @@ def twin_encoder(input_shape, reg_conv=0, verbosity=False) -> Model:
         model.summary()
 
     return model
+
+
+def get_representation_model(encoder: Model) -> Model:
+    """Return a sub-model of ``encoder`` that outputs the representation.
+
+    The representation is the activation of the ``fc_activation`` layer
+    (post-BN, post-ReLU output of the backbone, before the projection head).
+    Use this for downstream classifiers / kNN: it has more information than
+    the L2-normalized projection (SimCLR/SupCon-style decoupling).
+    """
+    repr_layer = encoder.get_layer("fc_activation")
+    return Model(inputs=encoder.inputs, outputs=repr_layer.output, name="Representation")
 
 def similarity(model, x1, x2):
     z1 = model(x1)
