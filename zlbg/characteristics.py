@@ -414,6 +414,128 @@ def plot_augmentation_fraction(
     return ax
 
 
+def _plot_class_centroid_sim(ax: plt.Axes, batch: dict) -> None:
+    """Heatmap of cosine similarity between per-class embedding centroids.
+
+    Embeddings are already L2-normalized by the model, so a histogram of
+    their norms is uninformative (all ~1.0). Instead we summarise the
+    geometry of the batch by computing the mean L2-normalized embedding
+    per class, renormalising it to unit length, and showing the
+    pairwise cosine-similarity matrix. Diagonal is ~1; off-diagonal
+    reveals which classes the encoder still confuses.
+    """
+    emb = np.asarray(batch.get("embeddings", []))
+    labels = np.asarray(batch.get("labels", []), dtype=int)
+    class_names = list(batch.get("class_names", []))
+    if emb.size == 0 or labels.size == 0 or not class_names:
+        ax.text(0.5, 0.5, "no embeddings", ha="center", va="center",
+                transform=ax.transAxes)
+        ax.set_axis_off()
+        return
+
+    n_cls = len(class_names)
+    centroids = np.full((n_cls, emb.shape[1]), np.nan, dtype=float)
+    present = np.zeros(n_cls, dtype=bool)
+    for c in range(n_cls):
+        mask = labels == c
+        if mask.any():
+            v = emb[mask].mean(axis=0)
+            nrm = np.linalg.norm(v)
+            if nrm > 0:
+                centroids[c] = v / nrm
+                present[c] = True
+
+    sim = np.full((n_cls, n_cls), np.nan, dtype=float)
+    idx = np.where(present)[0]
+    if idx.size:
+        sub = centroids[idx]
+        sim_sub = np.clip(sub @ sub.T, -1.0, 1.0)
+        sim[np.ix_(idx, idx)] = sim_sub
+
+    im = ax.imshow(sim, vmin=-1.0, vmax=1.0, cmap="RdBu_r", aspect="auto")
+    ax.set_xticks(np.arange(n_cls))
+    ax.set_yticks(np.arange(n_cls))
+    ax.set_xticklabels(class_names, rotation=30, ha="right", fontsize=9)
+    ax.set_yticklabels(class_names, fontsize=9)
+    ax.set_title("Class centroid cosine similarity (train)", fontsize=11)
+    for i in range(n_cls):
+        for j in range(n_cls):
+            v = sim[i, j]
+            if np.isfinite(v):
+                ax.text(j, i, f"{v:.2f}", ha="center", va="center",
+                        fontsize=7,
+                        color="white" if abs(v) > 0.5 else "black")
+    plt.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
+
+
+def _plot_batch_composition(
+    ax: plt.Axes,
+    train_batch: dict,
+    val_batch: dict | None,
+) -> None:
+    """Per-batch class-composition diagnostic.
+
+    Shows the count of each class actually drawn into the most recent
+    training (and optionally validation) batch -- the natural sanity check
+    on the balanced sampler. When the sampler is enabled, all classes
+    should be represented at roughly equal heights; when it's off, the
+    distribution mirrors the empirical class frequencies.
+
+    A small inset on the right axis overlays the redshift histogram of
+    LBG-like rows in the training batch (for the class+z-bin sampler).
+    """
+    labels = np.asarray(train_batch.get("labels", []), dtype=int)
+    class_names = list(train_batch.get("class_names", []))
+    if labels.size == 0 or not class_names:
+        ax.text(0.5, 0.5, "no labels in batch", ha="center", va="center",
+                transform=ax.transAxes)
+        ax.set_axis_off()
+        return
+
+    n_cls = len(class_names)
+    bins = np.arange(n_cls + 1) - 0.5
+    train_counts, _ = np.histogram(labels, bins=bins)
+
+    x = np.arange(n_cls)
+    width = 0.4
+    ax.bar(x - width / 2, train_counts, width, color="steelblue",
+           edgecolor="black", linewidth=0.6, label=f"train (B={labels.size})")
+    for i, c in enumerate(train_counts):
+        if c > 0:
+            ax.text(i - width / 2, c, str(int(c)), ha="center", va="bottom",
+                    fontsize=8)
+
+    if val_batch is not None and "labels" in val_batch:
+        v_labels = np.asarray(val_batch["labels"], dtype=int)
+        val_counts, _ = np.histogram(v_labels, bins=bins)
+        ax.bar(x + width / 2, val_counts, width, color="firebrick",
+               edgecolor="black", linewidth=0.6, alpha=0.7,
+               label=f"val (B={v_labels.size})")
+        for i, c in enumerate(val_counts):
+            if c > 0:
+                ax.text(i + width / 2, c, str(int(c)), ha="center",
+                        va="bottom", fontsize=8)
+
+    ax.set_xticks(x)
+    ax.set_xticklabels(class_names, rotation=30, ha="right", fontsize=9)
+    ax.set_ylabel("Count in batch")
+    ax.set_title("Per-class batch composition", fontsize=11)
+    ax.legend(fontsize=8, loc="upper left")
+    ax.grid(axis="y", alpha=0.3)
+
+    # Twin axis: redshift histogram of LBG-like rows in the train batch.
+    is_lbg = np.asarray(train_batch.get("is_lbg", []), dtype=bool)
+    z = np.asarray(train_batch.get("z", []), dtype=float)
+    if is_lbg.size and is_lbg.any():
+        ax2 = ax.twinx()
+        z_lbg = z[is_lbg]
+        ax2.hist(z_lbg, bins=20, histtype="step", color="orange",
+                 linewidth=1.6, label=f"LBG-like z (n={z_lbg.size})")
+        ax2.set_ylabel("LBG-like z count", color="orange", fontsize=9)
+        ax2.tick_params(axis="y", labelcolor="orange")
+        ax2.legend(fontsize=8, loc="upper right")
+
+
 def plot_epoch_diagnostics(
     save_path: str | Path,
     epoch: int,
@@ -481,7 +603,8 @@ def plot_epoch_diagnostics(
         if arr.size:
             ax.hist(arr, bins=bins, **kwargs)
 
-    fig, axes = plt.subplots(1, 3, figsize=(15, 4))
+    fig, axes = plt.subplots(2, 2, figsize=(15, 9))
+    axes = axes.flatten()
 
     # rel = weight_matrix[c_i, c_j] is built in [0, 1].
     weight_bins = np.linspace(0.0, 1.0, 50)
@@ -526,13 +649,12 @@ def plot_epoch_diagnostics(
     ax.grid(alpha=0.3)
 
     ax = axes[2]
-    _hist(ax, tr["norms"], 40, alpha=0.6, label="train", color="steelblue")
-    if vl is not None:
-        _hist(ax, vl["norms"], 40, alpha=0.6, label="val", color="firebrick")
-    ax.set_xlabel("Embedding norm (pre-L2)")
-    ax.set_ylabel("Count")
-    ax.legend(fontsize=9)
-    ax.grid(alpha=0.3)
+    _plot_class_centroid_sim(ax, train_batch)
+
+    # 4th panel: per-class batch composition + redshift coverage among LBG-likes.
+    # Diagnoses balanced-sampler effectiveness and class imbalance per batch.
+    ax = axes[3]
+    _plot_batch_composition(ax, train_batch, val_batch)
 
     fig.suptitle(f"Epoch {epoch}", fontsize=12)
     fig.tight_layout()

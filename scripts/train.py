@@ -34,9 +34,19 @@ import zlbg.contrastive as zcon
 import zlbg.files as zfile
 import zlbg.ingestor as zing
 import zlbg.training as ztrain
+from zlbg.constants import (
+    DEFAULT_CONTRASTIVE_TRAIN_CONFIG,
+    DEFAULT_QUASARNET_CONFIG,
+)
 
 from quasarnet.io_lbg import objective
 from quasarnet.models import QuasarNET, custom_loss
+
+
+# Stages of the contrastive (zlbg) backend that can be trained
+# independently via ``--train``. Order matches dependency:
+# encoder -> {knn, classifier}.
+ZLBG_TRAIN_STAGES: tuple[str, ...] = ("encoder", "knn", "classifier")
 
 
 DEFAULT_SHARED_TRAINING_CONFIGS: dict[str, dict[str, Any]] = {
@@ -143,6 +153,7 @@ def train_contrastive_runs(
     data_number: int | None,
     run_configs: dict[str, dict[str, Any]],
     overwrite: bool = False,
+    stages: tuple[str, ...] = ZLBG_TRAIN_STAGES,
 ) -> None:
     """Train contrastive variants using the shared run definitions.
 
@@ -161,15 +172,12 @@ def train_contrastive_runs(
         run_dir = zlbg_root / run_name
         log_path = run_dir / "training.log"
         run_logger = get_logger(f"zlbg.train.{model_index}.{run_name}", log_path)
-        run_logger.info("Starting zlbg contrastive run '%s'", run_name)
+        run_logger.info("Starting zlbg contrastive run '%s' (stages=%s)", run_name, stages)
         run_logger.info("Data directory: %s", data_dir)
 
         backend_dir = run_dir / "backend"
         training_dir = run_dir / "training"
         model_path = backend_dir / "model.keras"
-        if model_path.exists() and not overwrite:
-            run_logger.info("Skipping %s -- %s already exists.", run_name, model_path)
-            continue
 
         # -- prepare splits (same logic as lbgnet) --
         ingestor = zing.create_ingestor_from_config(base_config["ingestor"])
@@ -216,94 +224,137 @@ def train_contrastive_runs(
         train_config = run_config["train"]
         zlbg_config = run_config["zlbg"]
 
-        encoder = zcon.twin_encoder(
-            input_shape=(nbins, 1),
-            reg_conv=zlbg_config.get("reg_conv", 0.0),
-            verbosity=True,
-        )
-        contrastive = zcon.ContrastiveLearning(
-            model=encoder,
-            ingestor=ingestor,
-            temperature=zlbg_config.get("temperature"),
-            seed=zlbg_config.get("seed"),
-            logger=run_logger,
-        )
+        # ---------------- Stage: encoder ----------------
+        contrastive: zcon.ContrastiveLearning | None = None
+        if "encoder" in stages:
+            if model_path.exists() and not overwrite:
+                run_logger.info(
+                    "Encoder %s already exists; loading instead of retraining "
+                    "(pass --overwrite to retrain).", model_path,
+                )
+                encoder = tf.keras.models.load_model(model_path, safe_mode=False)
+            else:
+                encoder = zcon.twin_encoder(
+                    input_shape=(nbins, 1),
+                    reg_conv=zlbg_config.get("reg_conv", 0.0),
+                    verbosity=True,
+                )
+                contrastive = zcon.ContrastiveLearning(
+                    model=encoder,
+                    ingestor=ingestor,
+                    temperature=zlbg_config.get("temperature"),
+                    seed=zlbg_config.get("seed"),
+                    logger=run_logger,
+                )
+                x_train_input = ztrain.get_model_input_array(encoder, X_train)
+                x_val_input: np.ndarray | None = None
+                if has_val:
+                    x_val_input = ztrain.get_model_input_array(encoder, X_val)
 
-        x_train_input = ztrain.get_model_input_array(encoder, X_train)
-        x_val_input: np.ndarray | None = None
-        if has_val:
-            x_val_input = ztrain.get_model_input_array(encoder, X_val)
+                if not has_val:
+                    run_logger.info(
+                        "No validation set (merged into train). Training without validation."
+                    )
+                run_logger.info("zlbg config: %s", zlbg_config)
+                run_logger.info(
+                    "train config: %s",
+                    {k: v for k, v in train_config.items() if k != 'weight_matrix'},
+                )
+                run_logger.info("Training contrastive encoder (%d bins)...", nbins)
+                _d = DEFAULT_CONTRASTIVE_TRAIN_CONFIG
+                losses = contrastive.train(
+                    x=x_train_input,
+                    y=Y_train,
+                    z=z_train,
+                    x_val=x_val_input,
+                    y_val=Y_val if has_val else None,
+                    z_val=z_val if has_val else None,
+                    epochs=int(train_config.get("epochs", _d["epochs"])),
+                    batch_size=int(train_config.get("batch_size", _d["batch_size"])),
+                    learning_rate=float(
+                        train_config.get("learning_rate", _d["learning_rate"])
+                    ),
+                    early_stopping_patience=int(
+                        train_config.get(
+                            "early_stopping_patience", _d["early_stopping_patience"]
+                        )
+                    ),
+                    weight_matrix=train_config.get("weight_matrix"),
+                    delta_z=train_config.get("delta_z"),
+                    sigma_z=train_config.get("sigma_z"),
+                    balanced_batches=bool(
+                        train_config.get("balanced_batches", _d["balanced_batches"])
+                    ),
+                    balanced_n_zbins=int(
+                        train_config.get("balanced_n_zbins", _d["balanced_n_zbins"])
+                    ),
+                    verbosity=True,
+                    diagnostics_dir=run_dir / "figures" / "training",
+                )
 
-        if not has_val:
-            run_logger.info("No validation set (merged into train). Training without validation.")
-        run_logger.info("zlbg config: %s", zlbg_config)
-        run_logger.info("train config: %s", {k: v for k, v in train_config.items() if k != 'weight_matrix'})
-        run_logger.info("Training contrastive encoder (%d bins)...", nbins)
-        losses = contrastive.train(
-            x=x_train_input,
-            y=Y_train,
-            z=z_train,
-            x_val=x_val_input,
-            y_val=Y_val if has_val else None,
-            z_val=z_val if has_val else None,
-            epochs=int(train_config.get("epochs", 30)), # 35
-            batch_size=int(train_config.get("batch_size", 512)), # 1024
-            learning_rate=float(train_config.get("learning_rate", 0.002)),
-            early_stopping_patience=int(
-                train_config.get("early_stopping_patience", 8)
-            ),
-            weight_matrix=train_config.get("weight_matrix"),
-            delta_z=train_config.get("delta_z"),
-            sigma_z=train_config.get("sigma_z"),
-            verbosity=True,
-            diagnostics_dir=run_dir / "figures" / "training",
-        )
+                # -- save encoder artefacts --
+                backend_dir.mkdir(parents=True, exist_ok=True)
+                training_dir.mkdir(parents=True, exist_ok=True)
+                tf.keras.models.save_model(contrastive.model, model_path, overwrite=True)
+                np.savez(training_dir / "training_losses.npz", **losses)
+                zfile.save_yaml(run_config, training_dir / "training_config.yaml")
+                zfile.save_ids_description(
+                    zfile.build_ids_description(base_ids_description, split_frames),
+                    training_dir / "ids_description.npz",
+                )
+                data_info = ztrain.build_data_info(
+                    data_dir, data_number, split_frames, shared_train_config, split_metadata,
+                )
+                zfile.save_yaml(data_info, training_dir / "data_info.yaml")
+                run_logger.info("Saved contrastive encoder to %s", model_path)
 
-        # -- save artefacts --
-        backend_dir.mkdir(parents=True, exist_ok=True)
-        training_dir.mkdir(parents=True, exist_ok=True)
-        tf.keras.models.save_model(contrastive.model, model_path, overwrite=True)
-        np.savez(training_dir / "training_losses.npz", **losses)
-        zfile.save_yaml(run_config, training_dir / "training_config.yaml")
-        zfile.save_ids_description(
-            zfile.build_ids_description(base_ids_description, split_frames),
-            training_dir / "ids_description.npz",
-        )
-        data_info = ztrain.build_data_info(
-            data_dir, data_number, split_frames, shared_train_config, split_metadata,
-        )
-        zfile.save_yaml(data_info, training_dir / "data_info.yaml")
-        run_logger.info("Saved contrastive encoder to %s", model_path)
+                figures_dir = run_dir / "figures"
+                zchar.plot_training_summary(
+                    split_frames=split_frames,
+                    losses=losses,
+                    run_name=f"zlbg / {run_name}",
+                    save_path=figures_dir / "training_summary.png",
+                )
+                plt.close("all")
+                run_logger.info("Saved diagnostic figures to %s", figures_dir)
+        else:
+            # Encoder stage skipped; load it from disk for downstream heads.
+            assert model_path.exists(), (
+                f"Cannot train downstream heads for run {run_name!r}: encoder "
+                f"{model_path} does not exist. Train the encoder first."
+            )
+            run_logger.info("Loading existing encoder from %s", model_path)
+            encoder = tf.keras.models.load_model(model_path, safe_mode=False)
 
-        # -- diagnostic figures --
-        figures_dir = run_dir / "figures"
-        zchar.plot_training_summary(
-            split_frames=split_frames,
-            losses=losses,
-            run_name=f"zlbg / {run_name}",
-            save_path=figures_dir / "training_summary.png",
-        )
-        plt.close("all")
-        run_logger.info("Saved diagnostic figures to %s", figures_dir)
+        # ---------------- Stage: knn ----------------
+        if "knn" in stages:
+            ztrain.train_knn_regressors(
+                model=encoder,
+                ingestor=ingestor,
+                train_arrays=split_arrays["train"],
+                run_dir=run_dir / "redshifts",
+                run_logger=run_logger,
+                knn_config=zlbg_config.get("knn"),
+            )
+        else:
+            run_logger.info("Skipping KNN stage (not in --train).")
 
-        # -- downstream heads --
-        val_arrays = split_arrays["val"] if has_val else None
-        ztrain.train_knn_regressors(
-            model=contrastive.model,
-            ingestor=ingestor,
-            train_arrays=split_arrays["train"],
-            run_dir=run_dir / "redshifts",
-            run_logger=run_logger,
-        )
-        ztrain.train_embedding_classifier(
-            model=contrastive.model,
-            ingestor=ingestor,
-            train_arrays=split_arrays["train"],
-            val_arrays=val_arrays,
-            test_arrays=split_arrays["test"],
-            run_dir=run_dir / "classifier",
-            run_logger=run_logger,
-        )
+        # ---------------- Stage: classifier ----------------
+        if "classifier" in stages:
+            val_arrays = split_arrays["val"] if has_val else None
+            ztrain.train_embedding_classifier(
+                model=encoder,
+                ingestor=ingestor,
+                train_arrays=split_arrays["train"],
+                val_arrays=val_arrays,
+                test_arrays=split_arrays["test"],
+                run_dir=run_dir / "classifier",
+                run_logger=run_logger,
+                classifier_config=zlbg_config.get("classifier"),
+            )
+        else:
+            run_logger.info("Skipping classifier stage (not in --train).")
+
         run_logger.info("Finished zlbg contrastive run '%s'", run_name)
 
 
@@ -324,9 +375,16 @@ def train_quasarnet_runs(
     lbgnet_root = experiment_paths["lbgnet_root"]
     lbgnet_root.mkdir(parents=True, exist_ok=True)
 
-    nb_boxes = int(base_config.get("quasarnet", {}).get("nb_boxes", 40))
-    qnet_epochs = int(base_config.get("quasarnet", {}).get("epochs", 20))
-    qnet_batch_size = int(base_config.get("quasarnet", {}).get("batch_size", 64))
+    qnet_cfg = base_config.get("quasarnet", {})
+    nb_boxes = int(qnet_cfg.get("nb_boxes", DEFAULT_QUASARNET_CONFIG["nb_boxes"]))
+    qnet_epochs = int(qnet_cfg.get("epochs", DEFAULT_QUASARNET_CONFIG["epochs"]))
+    qnet_batch_size = int(qnet_cfg.get("batch_size", DEFAULT_QUASARNET_CONFIG["batch_size"]))
+    qnet_es_patience = int(
+        qnet_cfg.get(
+            "early_stopping_patience",
+            DEFAULT_QUASARNET_CONFIG["early_stopping_patience"],
+        )
+    )
 
     for run_name, shared_train_config in run_configs.items():
         run_dir = lbgnet_root / run_name
@@ -338,6 +396,7 @@ def train_quasarnet_runs(
         backend_dir = run_dir / "backend"
         training_dir = run_dir / "training"
         model_path = backend_dir / "quasarnet.keras"
+        best_model_path = backend_dir / "quasarnet_best.keras"
         if model_path.exists() and not overwrite:
             run_logger.info("Skipping %s -- %s already exists.", run_name, model_path)
             continue
@@ -362,9 +421,12 @@ def train_quasarnet_runs(
         if len(X_train) == 0:
             raise ValueError(f"Run {run_name} produced an empty training split.")
 
+        _, X_val, Y_val, z_val, _, _ = split_arrays["val"]
+        merged_val = shared_train_config.get("merge_val_with_train", False)
+        has_val = len(X_val) > 0 and not merged_val
+
         run_logger.info("Train size: %d spectra, %d bins", *X_train.shape[:2])
 
-        # -- build & train QuasarNET --
         model = QuasarNET(
             (X_train.shape[1], 1), nlines=len(run_lines), boxes=nb_boxes,
         )
@@ -376,9 +438,39 @@ def train_quasarnet_runs(
         objective_model, sample_weight = objective(
             z_train, Y_train, lines=run_lines, nboxes=nb_boxes,
         )
+        validation_data = None
+        callbacks_list: list = []
+        if has_val:
+            val_objective, _ = objective(
+                z_val, Y_val, lines=run_lines, nboxes=nb_boxes,
+            )
+            validation_data = (X_val[:, :, None], val_objective)
+            run_logger.info("Using validation set: %d spectra", len(X_val))
+            backend_dir.mkdir(parents=True, exist_ok=True)
+            callbacks_list.append(
+                tf.keras.callbacks.ModelCheckpoint(
+                    filepath=str(best_model_path),
+                    monitor="val_loss",
+                    save_best_only=True,
+                    save_weights_only=False,
+                    verbose=1,
+                )
+            )
+            callbacks_list.append(
+                tf.keras.callbacks.EarlyStopping(
+                    monitor="val_loss",
+                    patience=qnet_es_patience,
+                    restore_best_weights=False,
+                    verbose=1,
+                )
+            )
+        else:
+            run_logger.info(
+                "No validation set (merged into train or empty). Training without validation."
+            )
         run_logger.info(
-            "quasarnet config: nb_boxes=%d, epochs=%d, batch_size=%d",
-            nb_boxes, qnet_epochs, qnet_batch_size,
+            "quasarnet config: nb_boxes=%d, epochs=%d, batch_size=%d, es_patience=%d",
+            nb_boxes, qnet_epochs, qnet_batch_size, qnet_es_patience,
         )
         run_logger.info(
             "Training QuasarNET (epochs=%d, batch=%d)...", qnet_epochs, qnet_batch_size,
@@ -389,8 +481,22 @@ def train_quasarnet_runs(
             epochs=qnet_epochs,
             batch_size=qnet_batch_size,
             sample_weight=sample_weight,
+            validation_data=validation_data,
+            callbacks=callbacks_list,
             verbose=1,
         )
+
+        n_epochs_run = len(loss_history.history.get("loss", []))
+        best_epoch: int | None = None
+        if has_val and "val_loss" in loss_history.history:
+            val_losses = loss_history.history["val_loss"]
+            best_epoch = int(np.argmin(val_losses)) + 1
+            run_logger.info(
+                "Training stopped after %d/%d epochs; best val_loss=%.4f at epoch %d",
+                n_epochs_run, qnet_epochs, float(min(val_losses)), best_epoch,
+            )
+        else:
+            run_logger.info("Training completed: %d/%d epochs.", n_epochs_run, qnet_epochs)
 
         metadata = {
             "backend": "lbgnet",
@@ -405,6 +511,9 @@ def train_quasarnet_runs(
             "nb_boxes": nb_boxes,
             "epochs": qnet_epochs,
             "batch_size": qnet_batch_size,
+            "early_stopping_patience": qnet_es_patience,
+            "epochs_run": n_epochs_run,
+            "best_epoch": best_epoch,
         }
 
         backend_dir.mkdir(parents=True, exist_ok=True)
@@ -478,6 +587,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Overwrite existing artefacts instead of skipping completed runs.",
     )
     parser.add_argument(
+        "--train",
+        nargs="+",
+        choices=list(ZLBG_TRAIN_STAGES),
+        default=list(ZLBG_TRAIN_STAGES),
+        help=(
+            "Which zlbg sub-stages to train (any subset of "
+            "encoder/knn/classifier). Defaults to all three. Stages other "
+            "than 'encoder' require an existing encoder on disk."
+        ),
+    )
+    parser.add_argument(
         "--nproc",
         type=int,
         default=None,
@@ -533,6 +653,7 @@ def main(argv: list[str] | None = None) -> int:
             data_number=args.data_number,
             run_configs=run_configs,
             overwrite=args.overwrite,
+            stages=tuple(args.train),
         )
 
     if args.backend in {"quasarnet", "both"}:
