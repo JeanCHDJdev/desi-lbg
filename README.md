@@ -19,7 +19,7 @@ pip install -e .
 python -m ipykernel install --user --name lbg --display-name lbg
 cd ..
 git clone https://github.com/ngbusca/QuasarNET.git
-cp desi-lbg/QuasarNET_LBG_utils/* QuasarNET/py/quasarnet
+cp desi-lbg/qnet/*py QuasarNET/py/quasarnet/
 cd QuasarNET
 pip install -e .
 ```
