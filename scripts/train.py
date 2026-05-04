@@ -37,65 +37,14 @@ import zlbg.training as ztrain
 from zlbg.constants import (
     DEFAULT_CONTRASTIVE_TRAIN_CONFIG,
     DEFAULT_QUASARNET_CONFIG,
+    DEFAULT_SHARED_TRAINING_CONFIGS,
+    ZLBG_TRAIN_STAGES,
 )
 
 from quasarnet.io_lbg import objective
 from quasarnet.models import QuasarNET, custom_loss
 
 
-# Stages of the contrastive (zlbg) backend that can be trained
-# independently via ``--train``. Order matches dependency:
-# encoder -> {knn, classifier}.
-ZLBG_TRAIN_STAGES: tuple[str, ...] = ("encoder", "knn", "classifier")
-
-
-DEFAULT_SHARED_TRAINING_CONFIGS: dict[str, dict[str, Any]] = {
-    "aug": {
-        "no_aug_train": False,
-        "no_aug_val": False,
-        "no_aug_test": True,
-        "mimic_vi_densities": False,
-        "mimic_vi_use_unique_tids": False,
-        "merge_val_with_train": False,
-        "random_state": 2048,
-    },
-    "aug_merge_val_with_train": {
-        "no_aug_train": False,
-        "no_aug_val": False,
-        "no_aug_test": False,
-        "mimic_vi_densities": False,
-        "mimic_vi_use_unique_tids": False,
-        "merge_val_with_train": True,
-        "random_state": 2048,
-    },
-    "no_aug_merge_val_with_train": {
-        "no_aug_train": True,
-        "no_aug_val": True,
-        "no_aug_test": True,
-        "mimic_vi_densities": False,
-        "mimic_vi_use_unique_tids": False,
-        "merge_val_with_train": True,
-        "random_state": 2048,
-    },
-    "no_aug_mimic_vi_merge_val_with_train": {
-        "no_aug_train": True,
-        "no_aug_val": True,
-        "no_aug_test": True,
-        "mimic_vi_densities": True,
-        "mimic_vi_use_unique_tids": False,
-        "merge_val_with_train": True,
-        "random_state": 2048,
-    },
-    "no_aug": {
-        "no_aug_train": True,
-        "no_aug_val": True,
-        "no_aug_test": True,
-        "mimic_vi_densities": False,
-        "mimic_vi_use_unique_tids": False,
-        "merge_val_with_train": False,
-        "random_state": 2048,
-    },
-}
 
 def get_logger(name: str, log_path: Path | None = None) -> logging.Logger:
     """Create a logger with stream and optional file handlers."""
@@ -422,10 +371,18 @@ def train_quasarnet_runs(
             raise ValueError(f"Run {run_name} produced an empty training split.")
 
         _, X_val, Y_val, z_val, _, _ = split_arrays["val"]
+        _, X_test, Y_test, z_test, _, _ = split_arrays["test"]
         merged_val = shared_train_config.get("merge_val_with_train", False)
         has_val = len(X_val) > 0 and not merged_val
 
-        run_logger.info("Train size: %d spectra, %d bins", *X_train.shape[:2])
+        run_logger.info(
+            "Split sizes -- train: %d, val: %d, test: %d | bins=%d | lines=%s",
+            len(X_train),
+            len(X_val),
+            len(X_test),
+            X_train.shape[1],
+            list(run_lines),
+        )
 
         model = QuasarNET(
             (X_train.shape[1], 1), nlines=len(run_lines), boxes=nb_boxes,
@@ -445,7 +402,12 @@ def train_quasarnet_runs(
                 z_val, Y_val, lines=run_lines, nboxes=nb_boxes,
             )
             validation_data = (X_val[:, :, None], val_objective)
-            run_logger.info("Using validation set: %d spectra", len(X_val))
+            run_logger.info(
+                "Using validation set: %d spectra | checkpoint=%s | early_stopping(patience=%d)",
+                len(X_val),
+                best_model_path.name,
+                qnet_es_patience,
+            )
             backend_dir.mkdir(parents=True, exist_ok=True)
             callbacks_list.append(
                 tf.keras.callbacks.ModelCheckpoint(
@@ -487,16 +449,29 @@ def train_quasarnet_runs(
         )
 
         n_epochs_run = len(loss_history.history.get("loss", []))
+        final_train_loss = float(loss_history.history["loss"][-1])
         best_epoch: int | None = None
         if has_val and "val_loss" in loss_history.history:
             val_losses = loss_history.history["val_loss"]
+            final_val_loss = float(val_losses[-1])
             best_epoch = int(np.argmin(val_losses)) + 1
             run_logger.info(
-                "Training stopped after %d/%d epochs; best val_loss=%.4f at epoch %d",
-                n_epochs_run, qnet_epochs, float(min(val_losses)), best_epoch,
+                "Training stopped after %d/%d epochs; final loss=%.4f; "
+                "final val_loss=%.4f; best val_loss=%.4f at epoch %d",
+                n_epochs_run,
+                qnet_epochs,
+                final_train_loss,
+                final_val_loss,
+                float(min(val_losses)),
+                best_epoch,
             )
         else:
-            run_logger.info("Training completed: %d/%d epochs.", n_epochs_run, qnet_epochs)
+            run_logger.info(
+                "Training completed: %d/%d epochs; final loss=%.4f.",
+                n_epochs_run,
+                qnet_epochs,
+                final_train_loss,
+            )
 
         metadata = {
             "backend": "lbgnet",

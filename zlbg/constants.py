@@ -52,6 +52,62 @@ DEFAULT_QUASARNET_CONFIG: dict[str, object] = {
     "early_stopping_patience": 6,
 }
 
+# Stages of the contrastive (zlbg) backend that can be trained
+# independently via ``scripts/train.py --train``. Order matches dependency:
+# encoder -> {knn, classifier}.
+ZLBG_TRAIN_STAGES: tuple[str, ...] = ("encoder", "knn", "classifier")
+
+# Shared run definitions consumed by ``scripts/train.py`` (both zlbg and
+# lbgnet backends). Each entry parameterises augmentation / VI-mimicking /
+# val-merging behaviour for a single run name.
+DEFAULT_SHARED_TRAINING_CONFIGS: dict[str, dict[str, object]] = {
+    "aug": {
+        "no_aug_train": False,
+        "no_aug_val": False,
+        "no_aug_test": True,
+        "mimic_vi_densities": False,
+        "mimic_vi_use_unique_tids": False,
+        "merge_val_with_train": False,
+        "random_state": 2048,
+    },
+    "aug_merge_val_with_train": {
+        "no_aug_train": False,
+        "no_aug_val": False,
+        "no_aug_test": False,
+        "mimic_vi_densities": False,
+        "mimic_vi_use_unique_tids": False,
+        "merge_val_with_train": True,
+        "random_state": 2048,
+    },
+    "no_aug_merge_val_with_train": {
+        "no_aug_train": True,
+        "no_aug_val": True,
+        "no_aug_test": True,
+        "mimic_vi_densities": False,
+        "mimic_vi_use_unique_tids": False,
+        "merge_val_with_train": True,
+        "random_state": 2048,
+    },
+    "no_aug_mimic_vi_merge_val_with_train": {
+        "no_aug_train": True,
+        "no_aug_val": True,
+        "no_aug_test": True,
+        "mimic_vi_densities": True,
+        "mimic_vi_use_unique_tids": False,
+        "merge_val_with_train": True,
+        "random_state": 2048,
+    },
+    "no_aug": {
+        "no_aug_train": True,
+        "no_aug_val": True,
+        "no_aug_test": True,
+        "mimic_vi_densities": False,
+        "mimic_vi_use_unique_tids": False,
+        "merge_val_with_train": False,
+        "random_state": 2048,
+    },
+}
+
 VI_SPECTYPE_TYPES: list[str] = [
     "UNKNOWN",
     "BAD",
