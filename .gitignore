@@ -13,6 +13,7 @@ out/
 
 # figures
 figures**
+!figures.py
 
 # redrock
 rr**

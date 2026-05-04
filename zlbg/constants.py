@@ -7,6 +7,44 @@ LBG_LIKE_TYPES: tuple[str, ...] = ("LBG", "LBGEA", "LAE")
 CONTAMINANT_TYPES: tuple[str, ...] = ("QSO", "ELG")
 CONTRACTED_SPECTRA_TYPES: list[str] = ["UNKNOWN", "ELG", "QSO", "LBG", "BAD"]
 
+DEFAULT_RUN_COLORS: list[str] = [
+    "cornflowerblue",
+    "crimson",
+    "seagreen",
+    "darkorange",
+    "mediumpurple",
+    "teal",
+    "goldenrod",
+    "hotpink",
+]
+
+CLASS_LABEL_ALIASES: dict[str, str] = {
+    "ELG": "ELG",
+    "GALAXY": "ELG",
+    "QSO": "QSO",
+    "LBG": "LBG",
+    "LBGA": "LBG",
+    "LAE": "LAE",
+    "LBGSE": "LAE",
+    "LBGEA": "LBGEA",
+    "LBGME": "LBGEA",
+}
+
+METRIC_DEFINITIONS: dict[str, dict[str, tuple[str, ...]]] = {
+    "default": {
+        "good": LBG_LIKE_TYPES,
+        "bad": CONTAMINANT_TYPES,
+    },
+    "exclude_lbg": {
+        "good": ("LBGEA", "LAE"),
+        "bad": ("LBG",) + CONTAMINANT_TYPES,
+    },
+    "no_lbg": {
+        "good": ("LBGEA", "LAE"),
+        "bad": CONTAMINANT_TYPES,
+    },
+}
+
 DEFAULT_KNN_CONFIG: dict[str, object] = {
     "n_neighbors": 40,
     "weights": "distance",
