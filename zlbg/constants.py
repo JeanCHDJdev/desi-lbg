@@ -108,6 +108,14 @@ DEFAULT_SHARED_TRAINING_CONFIGS: dict[str, dict[str, object]] = {
     },
 }
 
+# Human-readable plot labels for common run-name fragments.
+RUN_LABEL_ALIASES: dict[str, str] = {
+    "no_aug": "No z-aug",
+    "aug": "Aug",
+    "mimic_vi": "VI-matched",
+    "merge_val_with_train": "No val",
+}
+
 VI_SPECTYPE_TYPES: list[str] = [
     "UNKNOWN",
     "BAD",
