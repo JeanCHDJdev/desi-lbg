@@ -52,9 +52,16 @@ def _install_train_stubs(
             self.history = history
 
     class DummyEncoder:
-        def __init__(self, input_shape=None, reg_conv=None, verbosity=None) -> None:
+        def __init__(
+            self,
+            input_shape=None,
+            reg_conv=None,
+            proj_dim=None,
+            verbosity=None,
+        ) -> None:
             self.input_shape = input_shape
             self.reg_conv = reg_conv
+            self.proj_dim = proj_dim
             self.verbosity = verbosity
 
     class DummyContrastiveLearning:
@@ -192,10 +199,13 @@ def _install_train_stubs(
             "temperature": 0.1,
             "seed": 123,
             "reg_conv": 0.0,
+            "proj_dim": 128,
             "epochs": 2,
             "batch_size": 4,
             "learning_rate": 1e-3,
             "early_stopping_patience": 2,
+            "balanced_batches": False,
+            "balanced_n_zbins": 4,
             "classifier": {},
             "knn": {},
         },
@@ -240,13 +250,7 @@ def _install_train_stubs(
 
     def build_contrastive_training_config(base_config, shared_train_config):
         return {
-            "train": {
-                "epochs": 2,
-                "batch_size": 4,
-                "learning_rate": 1e-3,
-                "early_stopping_patience": 2,
-            },
-            "zlbg": base_config["zlbg"],
+            "train": base_config["zlbg"],
         }
 
     def train_knn_regressors(**kwargs):
@@ -331,7 +335,11 @@ def _install_train_stubs(
     ztrain_module.train_embedding_classifier = train_embedding_classifier
     ztrain_module.build_data_info = build_data_info
     ztrain_module.maybe_contract_ingestor = maybe_contract_ingestor
-    zconst_module.DEFAULT_CONTRASTIVE_TRAIN_CONFIG = {
+    zconst_module.DEFAULT_ZLBG_CONFIG = {
+        "temperature": 0.1,
+        "seed": 123,
+        "reg_conv": 0.0,
+        "proj_dim": 128,
         "epochs": 2,
         "batch_size": 4,
         "learning_rate": 1e-3,
@@ -344,6 +352,7 @@ def _install_train_stubs(
         "epochs": 2,
         "batch_size": 4,
         "early_stopping_patience": 2,
+        "seed": 123,
     }
     zconst_module.DEFAULT_SHARED_TRAINING_CONFIGS = {
         "toy": {
