@@ -26,6 +26,7 @@ from zlbg.constants import (
     CONTRACTED_SPECTRA_TYPES,
     DEFAULT_KNN_CONFIG,
     DEFAULT_CLASSIFIER_CONFIG,
+    DEFAULT_ZLBG_CONFIG,
 )
 
 logger = logging.getLogger(__name__)
@@ -164,12 +165,12 @@ def build_weight_matrix(
         items = [tuple(item) for item in relationships]
 
     for left_name, right_name, value in items:
-        assert left_name in spectra_types, (
-            f"Relationship class '{left_name}' not in spectra_types {spectra_types}"
-        )
-        assert right_name in spectra_types, (
-            f"Relationship class '{right_name}' not in spectra_types {spectra_types}"
-        )
+        assert (
+            left_name in spectra_types
+        ), f"Relationship class '{left_name}' not in spectra_types {spectra_types}"
+        assert (
+            right_name in spectra_types
+        ), f"Relationship class '{right_name}' not in spectra_types {spectra_types}"
         left = spectra_types.index(left_name)
         right = spectra_types.index(right_name)
         weight_matrix[left, right] = float(value)
@@ -183,13 +184,13 @@ def build_contrastive_training_config(
     shared_train_config: dict[str, Any],
 ) -> dict[str, Any]:
     """Create the saved ``training_config.yaml`` payload for a contrastive run."""
-    zlbg_config = copy.deepcopy(base_config.get("zlbg", {}))
-    train_config = copy.deepcopy(base_config.get("train", {}))
+    zlbg_config = copy.deepcopy(DEFAULT_ZLBG_CONFIG)
+    zlbg_config.update(copy.deepcopy(base_config.get("zlbg", {})))
     ingestor_config = copy.deepcopy(base_config.get("ingestor", {}))
 
     contract_labels = bool(ingestor_config.get("contract_labels", False))
     ingestor_obj = zing.create_ingestor_from_config(ingestor_config)
-    train_config.setdefault(
+    zlbg_config.setdefault(
         "weight_matrix",
         build_weight_matrix(
             ingestor_obj.spectra_types,
@@ -198,22 +199,10 @@ def build_contrastive_training_config(
         ),
     )
 
-    _ZLBG_TRAIN_KEYS = (
-        "epochs", "batch_size", "learning_rate",
-        "early_stopping_patience", "delta_z", "sigma_z",
-        "balanced_batches", "balanced_n_zbins",
-    )
-    for key in _ZLBG_TRAIN_KEYS:
-        if key in zlbg_config:
-            train_config.setdefault(key, zlbg_config[key])
-
     return {
         "backend": "zlbg",
-        "temperature": zlbg_config.get("temperature", 0.1),
-        "seed": zlbg_config.get("seed", 123),
-        "train": train_config,
+        "train": zlbg_config,
         "ingestor": ingestor_config,
-        "zlbg": zlbg_config,
         "shared_train_config": copy.deepcopy(shared_train_config),
     }
 
@@ -263,7 +252,11 @@ def train_knn_regressors(
     out_path = run_dir / "knn_regressor.joblib"
     joblib.dump(knn, out_path)
     zfile.save_yaml(
-        {**cfg, "n_train": int(X_lbg.shape[0]), "embedding_dim": int(embeddings.shape[1])},
+        {
+            **cfg,
+            "n_train": int(X_lbg.shape[0]),
+            "embedding_dim": int(embeddings.shape[1]),
+        },
         run_dir / "knn_config.yaml",
     )
     run_logger.info("Saved global KNN regressor to %s", out_path)
@@ -312,11 +305,7 @@ def train_embedding_classifier(
             y_val = np.argmax(Y_val, axis=1)
 
     num_classes = len(ingestor.spectra_types)
-    # MLP head on top of the contrastive *representation* (pre-projection).
-    # Wider than a strict linear probe because the representation is ~100-d
-    # and we need to absorb non-linear class boundaries; depth is kept small
-    # so generalisation stays driven by the contrastive features rather than
-    # head capacity.
+    # MLP head on top of the contrastive representations
     head_layers: list[Any] = [layers.Input(shape=(X_train_emb.shape[1],))]
     for hidden in cfg["hidden_dims"]:
         head_layers.append(
@@ -331,9 +320,7 @@ def train_embedding_classifier(
     classifier = models.Sequential(head_layers)
     loss_type = str(cfg.get("loss_type", "cross_entropy")).lower()
     focal_gamma = float(cfg.get("focal_gamma", 2.0))
-    assert loss_type in ("cross_entropy", "focal"), (
-        f"Unknown loss_type {loss_type!r}"
-    )
+    assert loss_type in ("cross_entropy", "focal"), f"Unknown loss_type {loss_type!r}"
     if loss_type == "focal":
         loss_fn = SparseFocalLoss(gamma=focal_gamma)
     else:
@@ -352,9 +339,11 @@ def train_embedding_classifier(
     )
 
     strategy = str(cfg["class_weight_strategy"]).lower()
-    assert strategy in ("inverse_freq", "balanced", "none"), (
-        f"Unknown class_weight_strategy {strategy!r}"
-    )
+    assert strategy in (
+        "inverse_freq",
+        "balanced",
+        "none",
+    ), f"Unknown class_weight_strategy {strategy!r}"
     # Keras requires `class_weight` to have keys for every class id in
     # [0, num_classes). Absent classes get weight 1.0 (neutral); they
     # contribute nothing to the loss anyway since no samples carry their id.
@@ -369,9 +358,7 @@ def train_embedding_classifier(
         if strategy == "inverse_freq":
             raw = np.minimum(raw, float(cfg["class_weight_cap"]))
         class_weight = {i: 1.0 for i in range(num_classes)}
-        class_weight.update(
-            {int(c): float(w) for c, w in zip(classes_present, raw)}
-        )
+        class_weight.update({int(c): float(w) for c, w in zip(classes_present, raw)})
     run_logger.info("Classifier class weights (%s): %s", strategy, class_weight)
 
     clf_config = {
@@ -403,7 +390,8 @@ def train_embedding_classifier(
         fit_kwargs["validation_data"] = (X_val_emb, y_val)
         callback_list.append(
             callbacks.EarlyStopping(
-                monitor="val_loss",
+                monitor="val_accuracy",
+                mode="max",
                 patience=clf_config["early_stopping_patience"],
                 restore_best_weights=True,
             )
