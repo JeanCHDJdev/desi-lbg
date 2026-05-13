@@ -321,9 +321,7 @@ def read_pixels_desi(prefix, suffix, pixel_list, truth):
 
     one_pixel = 0
     for pix in pixel_list:
-        tids_p, X_p, Y_p, z_p = read_one_pixel_desi(
-            prefix=prefix, suffix=suffix, pixel=pix, truth=truth
-        )
+        tids_p, X_p, Y_p, z_p = read_one_pixel_desi(prefix=prefix, suffix=suffix, pixel=pix, truth=truth)
         if one_pixel == 0:
             tids = np.array(tids_p)
             X = np.array(X_p)
@@ -345,9 +343,7 @@ def read_one_tile_desi(prefix, suffix, truth=None):
     for p in range(10):
         filename_spectra = prefix + str(p) + suffix
         if isfile(filename_spectra):
-            tids_p, X_p, Y_p, z_p = read_data_desi(
-                filename=filename_spectra, truth=truth
-            )
+            tids_p, X_p, Y_p, z_p = read_data_desi(filename=filename_spectra, truth=truth)
         if tids_p.size != 0:
             if one_petal == 0:
                 tids = np.array(tids_p)
@@ -445,6 +441,7 @@ def box_offset(z, line="LYA", nboxes=13):
     weights[~w] = 0
 
     return box, offset, weights
+
 
 def objective(z, Y, lines=["LYA"], nboxes=13):
 

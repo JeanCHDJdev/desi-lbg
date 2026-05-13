@@ -42,9 +42,7 @@ def contrastive_loss(y_true, y_pred):
     # The original formula proposed by Yann LeCunn et al. assumes that Y is 0
     # if both images are similar and 1 otherwise. Our implementation (where Y is
     # `y_true`) is the opposite, hence the modification to the formula below.
-    loss = y_true / 2 * K.square(y_pred) + (1 - y_true) / 2 * K.square(
-        K.maximum(0.0, margin - y_pred)
-    )
+    loss = y_true / 2 * K.square(y_pred) + (1 - y_true) / 2 * K.square(K.maximum(0.0, margin - y_pred))
 
     return loss
 

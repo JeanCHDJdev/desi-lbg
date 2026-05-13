@@ -33,9 +33,7 @@ def process_preds(preds, lines):
     nlines = len(lines)
     c_line = zeros((nlines, nspec))
     z_line = zeros((nlines, nspec))
-    i_to_wave = interp1d(
-        arange(len(wave)), wave, bounds_error=False, fill_value="extrapolate"
-    )
+    i_to_wave = interp1d(arange(len(wave)), wave, bounds_error=False, fill_value="extrapolate")
 
     for il in range(len(lines)):
         l = absorber_IGM[lines[il]]
