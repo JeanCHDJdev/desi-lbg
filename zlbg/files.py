@@ -142,10 +142,7 @@ def load_saved_split(
     ingestor: "LBGIngestor | None" = None,
     contract_labels: bool = False,
     return_dataframe: bool = False,
-) -> (
-    pd.DataFrame
-    | tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]
-):
+) -> pd.DataFrame | tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Load a saved zlbg split from parquet.
 
     Parameters
@@ -262,9 +259,7 @@ def get_vi_lbg_like_contaminant_ratios(
 
     n_qso = int(np.sum(is_qso_vi))
     n_elg = int(np.sum(is_elg_vi))
-    assert n_qso + n_elg + n_lbg_like == len(
-        tids_vi_unique
-    ), "Miss-classified objects found in the VI sample."
+    assert n_qso + n_elg + n_lbg_like == len(tids_vi_unique), "Miss-classified objects found in the VI sample."
     assert n_qso >= 0 and n_elg >= 0, "Negative counts found in the VI sample."
     return {
         "qso_to_lbg_like": n_qso / n_lbg_like,
@@ -325,27 +320,19 @@ def _select_resampled_subset(
 
     if use_unique_tids:
         candidate_df = df.drop_duplicates(subset="tids", keep="first").copy()
-        assert candidate_df[
-            "tids"
-        ].is_unique, "Candidate pool should be unique on tids."
+        assert candidate_df["tids"].is_unique, "Candidate pool should be unique on tids."
     else:
         candidate_df = df.copy()
 
     if n_target == 0:
         return candidate_df.iloc[0:0].copy()
     if n_target > len(candidate_df):
-        raise ValueError(
-            f"Requested {n_target} rows from a pool of {len(candidate_df)} candidates."
-        )
+        raise ValueError(f"Requested {n_target} rows from a pool of {len(candidate_df)} candidates.")
 
-    selected_indices = rng.choice(
-        candidate_df.index.to_numpy(), size=n_target, replace=False
-    )
+    selected_indices = rng.choice(candidate_df.index.to_numpy(), size=n_target, replace=False)
     selected_df = candidate_df.loc[np.sort(selected_indices)].copy()
     if use_unique_tids:
-        assert selected_df[
-            "tids"
-        ].is_unique, "Selected subset should be unique on tids."
+        assert selected_df["tids"].is_unique, "Selected subset should be unique on tids."
     return selected_df
 
 
@@ -391,9 +378,7 @@ def resample_df_to_match_contaminant_ratios(
     elg_mask = df["gal_type"].eq("ELG")
     other_mask = ~(lbg_like_mask | qso_mask | elg_mask)
     if other_mask.any():
-        unexpected_types = sorted(
-            df.loc[other_mask, "gal_type"].astype(str).unique().tolist()
-        )
+        unexpected_types = sorted(df.loc[other_mask, "gal_type"].astype(str).unique().tolist())
         raise ValueError(
             "resample_df_to_match_contaminant_ratios only supports "
             f"LBG-like, QSO, and ELG rows. Found: {unexpected_types}"
@@ -406,9 +391,7 @@ def resample_df_to_match_contaminant_ratios(
         raise ValueError("No LBG-like rows found in the input DataFrame.")
 
     count_basis = "unique_tids" if use_unique_tids else "rows"
-    n_lbg_like = int(
-        df_lbg_like["tids"].nunique() if use_unique_tids else len(df_lbg_like)
-    )
+    n_lbg_like = int(df_lbg_like["tids"].nunique() if use_unique_tids else len(df_lbg_like))
     target_counts = get_target_contaminant_counts(
         n_lbg_like=n_lbg_like,
         qso_to_lbg_like=qso_to_lbg_like,
@@ -436,18 +419,10 @@ def resample_df_to_match_contaminant_ratios(
         assert selected_qso["tids"].is_unique, "QSO subset must be unique on tids."
         assert selected_elg["tids"].is_unique, "ELG subset must be unique on tids."
 
-    n_qso_after = int(
-        selected_qso["tids"].nunique() if use_unique_tids else len(selected_qso)
-    )
-    n_elg_after = int(
-        selected_elg["tids"].nunique() if use_unique_tids else len(selected_elg)
-    )
-    assert n_qso_after == int(
-        target_counts["n_qso_target"]
-    ), "QSO target count mismatch."
-    assert n_elg_after == int(
-        target_counts["n_elg_target"]
-    ), "ELG target count mismatch."
+    n_qso_after = int(selected_qso["tids"].nunique() if use_unique_tids else len(selected_qso))
+    n_elg_after = int(selected_elg["tids"].nunique() if use_unique_tids else len(selected_elg))
+    assert n_qso_after == int(target_counts["n_qso_target"]), "QSO target count mismatch."
+    assert n_elg_after == int(target_counts["n_elg_target"]), "ELG target count mismatch."
 
     metadata = {
         **target_counts,
@@ -534,9 +509,7 @@ def make_trainset_qnet(train_config, df_train, df_val, df_test, ingestor):
     ]
     missing_keys = [key for key in required_keys if key not in train_config]
     if missing_keys:
-        raise ValueError(
-            f"train_config must contain the following keys: {missing_keys}"
-        )
+        raise ValueError(f"train_config must contain the following keys: {missing_keys}")
 
     random_state = train_config["random_state"]
     if random_state is None:
@@ -556,9 +529,7 @@ def make_trainset_qnet(train_config, df_train, df_val, df_test, ingestor):
         "no_aug_val": bool(train_config["no_aug_val"]),
         "no_aug_test": bool(train_config["no_aug_test"]),
         "mimic_vi_densities": bool(train_config["mimic_vi_densities"]),
-        "mimic_vi_use_unique_tids": bool(
-            train_config.get("mimic_vi_use_unique_tids", False)
-        ),
+        "mimic_vi_use_unique_tids": bool(train_config.get("mimic_vi_use_unique_tids", False)),
         "merge_val_with_train": bool(train_config["merge_val_with_train"]),
         "random_state": random_state,
         "resampling_info": None,
@@ -589,9 +560,7 @@ def make_trainset_qnet(train_config, df_train, df_val, df_test, ingestor):
 
     if train_config["merge_val_with_train"]:
         new_df_train = pd.concat([new_df_train, new_df_val], ignore_index=True)
-        new_df_val = new_df_val.iloc[
-            0:0
-        ].copy()  # empty DataFrame with same columns as new_df_val
+        new_df_val = new_df_val.iloc[0:0].copy()  # empty DataFrame with same columns as new_df_val
 
     metadata.update(
         {
@@ -704,16 +673,12 @@ def build_ids_description(
     split_frames: dict[str, pd.DataFrame],
 ) -> dict[str, np.ndarray]:
     """Update the ids description with the transformed split memberships."""
-    ids_description = {
-        key: np.asarray(value) for key, value in base_ids_description.items()
-    }
+    ids_description = {key: np.asarray(value) for key, value in base_ids_description.items()}
     for split_name, frame in split_frames.items():
         tids = frame["tids"].to_numpy()
         labels = frame["gal_type"].astype(str)
         ids_description[f"{split_name}_ids"] = np.unique(tids)
-        ids_description[f"{split_name}_ids_lbg"] = np.unique(
-            tids[labels.isin(LBG_LIKE_TYPES)]
-        )
+        ids_description[f"{split_name}_ids_lbg"] = np.unique(tids[labels.isin(LBG_LIKE_TYPES)])
         ids_description[f"{split_name}_ids_qso"] = np.unique(tids[labels.eq("QSO")])
         ids_description[f"{split_name}_ids_elg"] = np.unique(tids[labels.eq("ELG")])
     return ids_description
@@ -778,8 +743,6 @@ def load_saved_split_frames(data_dir: Path) -> dict[str, pd.DataFrame]:
     split_frames: dict[str, pd.DataFrame] = {}
     for split_name, split_path in split_paths.items():
         if not split_path.exists():
-            raise FileNotFoundError(
-                f"Missing saved split for {split_name}: {split_path}"
-            )
+            raise FileNotFoundError(f"Missing saved split for {split_name}: {split_path}")
         split_frames[split_name] = load_saved_split(split_path, return_dataframe=True)
     return split_frames

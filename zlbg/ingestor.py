@@ -115,9 +115,7 @@ class LBGIngestor:
         self.absorber_IGM = ABSORBER_IGM.copy()
 
         # from the templates reading, see diagnostics.py
-        self.template_id_to_index = {
-            k: list(v) for k, v in TEMPLATE_ID_TO_INDEX.items()
-        }
+        self.template_id_to_index = {k: list(v) for k, v in TEMPLATE_ID_TO_INDEX.items()}
 
     def regrid(self, old_grid):
         """Generate the mapping from the old wavelength grid to the QuasarNet grid.
@@ -310,7 +308,7 @@ class LBGIngestor:
         X_out, rms = self.renormalize(X_out, ivar_out)
         # Scale ivar so its units match the renormalized flux:
         # X_renorm = (X - mean) / rms  =>  Var(X_renorm) = 1 / (ivar * rms^2)
-        ivar_out = ivar_out * (rms ** 2)
+        ivar_out = ivar_out * (rms**2)
         return X_out, np.where(nonzero_weights)[0], ivar_out
 
     def read_data_desi(self, filename, truth=None, z_lim=2.1, verbose=False):
@@ -365,9 +363,7 @@ class LBGIngestor:
         filename_spectra = prefix + str(pixel) + suffix
 
         if Path(filename_spectra).is_file():
-            tids_p, X_p, Y_p, z_p, ivar_p = self.read_data_desi(
-                filename=filename_spectra, truth=truth
-            )
+            tids_p, X_p, Y_p, z_p, ivar_p = self.read_data_desi(filename=filename_spectra, truth=truth)
         else:
             raise FileNotFoundError(f"{filename_spectra} not found")
 
@@ -435,9 +431,7 @@ class LBGIngestor:
 
         one_tile = 0
         for p, s, t in zip(prefix_list, suffix_list, truth_list):
-            tids_p, X_p, Y_p, z_p, ivar_p = self.read_one_tile_desi(
-                prefix=p, suffix=s, truth=t
-            )
+            tids_p, X_p, Y_p, z_p, ivar_p = self.read_one_tile_desi(prefix=p, suffix=s, truth=t)
             if one_tile == 0:
                 tids = np.array(tids_p)
                 X = np.array(X_p)
@@ -466,9 +460,7 @@ class LBGIngestor:
         """
         # check if Y is an array of "argmax" from the 1 hot labels
         if Y.ndim == 1:
-            idx = [
-                self.spectra_types.index(t) for t in types if t in self.spectra_types
-            ]
+            idx = [self.spectra_types.index(t) for t in types if t in self.spectra_types]
             return np.isin(Y, idx)
 
         # else, Y is the one-hot encoded labels
@@ -510,16 +502,12 @@ class LBGIngestor:
 
         for index, label in enumerate(labels_array):
             if label not in label_to_index:
-                raise ValueError(
-                    f"Unknown label '{label}' for spectra types {spectra_types}"
-                )
+                raise ValueError(f"Unknown label '{label}' for spectra types {spectra_types}")
             one_hot[index, label_to_index[label]] = 1.0
 
         return one_hot
 
-    def contract_labels(
-        self, Y: np.ndarray, update_ingestor: bool = False
-    ) -> np.ndarray:
+    def contract_labels(self, Y: np.ndarray, update_ingestor: bool = False) -> np.ndarray:
         """Contract the full label matrix into the QuasarNET label set.
 
         Parameters
@@ -553,9 +541,7 @@ class LBGIngestor:
         for index, label in enumerate(self.original_spectra_types):
             if label in label_map:
                 Y_contracted[:, label_map[label]] += Y[:, index]
-        assert np.all(
-            Y_contracted.sum(axis=1) == 1
-        ), "Each sample must belong to exactly one contracted class"
+        assert np.all(Y_contracted.sum(axis=1) == 1), "Each sample must belong to exactly one contracted class"
 
         if update_ingestor:
             self.classification = "VI_CLASS"
@@ -576,9 +562,7 @@ class LBGIngestor:
         only works for VI_spectype classification for now.
         """
         if self.classification != "VI_spectype":
-            raise ValueError(
-                "contract_labels only works for VI_spectype classification"
-            )
+            raise ValueError("contract_labels only works for VI_spectype classification")
         return self.contract_labels(Y, update_ingestor=True)
 
     def reset_rng(self, random_state):
@@ -608,12 +592,7 @@ class LBGIngestor:
             return np.full((len(z), 5), 0, dtype=int)
 
         objclass_upper = np.char.upper(objclass)
-        mapped_classes = np.array(
-            [
-                self.map_to_spectra_class.get(cls, "UNKNOWN").upper()
-                for cls in objclass_upper
-            ]
-        )
+        mapped_classes = np.array([self.map_to_spectra_class.get(cls, "UNKNOWN").upper() for cls in objclass_upper])
         mask_z_conf = z_conf >= 2.5
 
         labels = self.spectra_types
@@ -637,14 +616,10 @@ class LBGIngestor:
                 label = "UNKNOWN"
             Y[i, label_to_index[label]] = 1
 
-        assert np.all(
-            Y.sum(axis=1) == 1
-        ), "Each sample must belong to exactly one class"
+        assert np.all(Y.sum(axis=1) == 1), "Each sample must belong to exactly one class"
         return Y
 
-    def train_test_split(
-        self, no_train_tids_lbgs, tids, Y, test_size=0.25, val_size=0.15
-    ):
+    def train_test_split(self, no_train_tids_lbgs, tids, Y, test_size=0.25, val_size=0.15):
         """
         Split dataset into train/validation/test sets.
 
@@ -655,15 +630,9 @@ class LBGIngestor:
         - If val_size > 0, validation set is taken from the training set (after test split).
         """
         label_names = self.spectra_types
-        idx_lbgs = [
-            label_names.index(n) for n in ["LBG", "LAE", "LBGEA"] if n in label_names
-        ]
-        idx_bad_unknown = [
-            label_names.index(n) for n in ["BAD", "UNKNOWN"] if n in label_names
-        ]
-        idx_contaminants = [
-            label_names.index(n) for n in ["ELG", "QSO", "STAR"] if n in label_names
-        ]
+        idx_lbgs = [label_names.index(n) for n in ["LBG", "LAE", "LBGEA"] if n in label_names]
+        idx_bad_unknown = [label_names.index(n) for n in ["BAD", "UNKNOWN"] if n in label_names]
+        idx_contaminants = [label_names.index(n) for n in ["ELG", "QSO", "STAR"] if n in label_names]
 
         is_lbg = (Y[:, idx_lbgs] == 1).any(axis=1)
         is_bad_or_unknown = (Y[:, idx_bad_unknown] == 1).any(axis=1)
@@ -685,9 +654,7 @@ class LBGIngestor:
         is_contaminant_test = is_contaminant & np.isin(tids, contam_test_tids)
         is_contaminant_train = is_contaminant & ~is_contaminant_test
 
-        is_test = (
-            is_bad_or_unknown | is_contaminant_test | np.isin(tids, no_train_tids_lbgs)
-        )
+        is_test = is_bad_or_unknown | is_contaminant_test | np.isin(tids, no_train_tids_lbgs)
         is_train_initial = is_lbg_train | is_contaminant_train
 
         if val_size > 0:
@@ -707,50 +674,29 @@ class LBGIngestor:
 
         assert np.all(~(is_train & is_test)), "Training and test sets overlap!"
         if val_size > 0:
-            assert np.all(
-                ~(is_train & is_validate)
-            ), "Training and validation sets overlap!"
+            assert np.all(~(is_train & is_validate)), "Training and validation sets overlap!"
             assert np.all(~(is_test & is_validate)), "Test and validation sets overlap!"
-            assert np.all(
-                is_train | is_test | is_validate
-            ), "Some objects are in none of the sets!"
-            assert (
-                np.intersect1d(tids[is_train], tids[is_validate]).size == 0
-            ), "Train and validation share TIDs!"
-            assert (
-                np.intersect1d(tids[is_train], tids[is_test]).size == 0
-            ), "Train and test share TIDs!"
-            assert (
-                np.intersect1d(tids[is_validate], tids[is_test]).size == 0
-            ), "Validation and test share TIDs!"
+            assert np.all(is_train | is_test | is_validate), "Some objects are in none of the sets!"
+            assert np.intersect1d(tids[is_train], tids[is_validate]).size == 0, "Train and validation share TIDs!"
+            assert np.intersect1d(tids[is_train], tids[is_test]).size == 0, "Train and test share TIDs!"
+            assert np.intersect1d(tids[is_validate], tids[is_test]).size == 0, "Validation and test share TIDs!"
         else:
-            assert np.all(
-                is_train | is_test
-            ), "Some objects are neither in training nor test sets!"
+            assert np.all(is_train | is_test), "Some objects are neither in training nor test sets!"
 
+        assert np.intersect1d(tids[is_train], no_train_tids_lbgs).size == 0, "Some train IDs are in the no-train list."
+        assert np.all(is_bad_or_unknown <= is_test), "Some bad/unknown objects are in the training set!"
         assert (
-            np.intersect1d(tids[is_train], no_train_tids_lbgs).size == 0
-        ), "Some train IDs are in the no-train list."
-        assert np.all(
-            is_bad_or_unknown <= is_test
-        ), "Some bad/unknown objects are in the training set!"
-        assert (
-            np.intersect1d(np.unique(tids[is_contaminant_train]), contam_test_tids).size
-            == 0
+            np.intersect1d(np.unique(tids[is_contaminant_train]), contam_test_tids).size == 0
         ), "Some contaminant TIDs are in both training and test sets!"
 
         ## also check that each dataset has at least one of each class
-        for split_name, split_mask in zip(
-            ["train", "test", "val"], [train_mask, test_mask, val_mask]
-        ):
+        for split_name, split_mask in zip(["train", "test", "val"], [train_mask, test_mask, val_mask]):
             split_Y = Y[split_mask]
             for i in range(Y.shape[1]):
                 if i not in idx_bad_unknown or i not in [label_names.index("STAR")]:
                     n_class = np.sum(split_Y[:, i] == 1)
                     if n_class == 0:
-                        print(
-                            f"Warning: no objects of class {label_names[i]} in {split_name} set."
-                        )
+                        print(f"Warning: no objects of class {label_names[i]} in {split_name} set.")
 
         return train_mask, test_mask, val_mask
 
@@ -801,9 +747,7 @@ class LBGIngestor:
         """
         avb_samples = ["VI", "ELG", "QSO", "t26_SUPRIME", "XMM"]
         if sample not in avb_samples and "Sim LBG" not in sample:
-            raise ValueError(
-                f"sample must be one of {avb_samples} or include 'Sim LBG'"
-            )
+            raise ValueError(f"sample must be one of {avb_samples} or include 'Sim LBG'")
 
         def format_depth(depths, accepted_depths):
             if depths is None:
@@ -835,9 +779,7 @@ class LBGIngestor:
                 truth_list.append(self.data_root / "80871_VI.fits")  # TMG and BXU
 
                 #### tile 80871 with VI (loa)
-                prefix_list.append(
-                    "/global/cfs/cdirs/desi/spectro/redux/loa/tiles/cumulative/80871/20210430/coadd-"
-                )
+                prefix_list.append("/global/cfs/cdirs/desi/spectro/redux/loa/tiles/cumulative/80871/20210430/coadd-")
                 suffix_list.append("-80871-thru20210430.fits")
                 truth_list.append(self.data_root / "80871_VI.fits")  # TMG and BXU
 
@@ -893,27 +835,19 @@ class LBGIngestor:
 
             if "4x" in depths:
                 ### fuji 4x depth
-                prefix_list.append(
-                    "/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80606/1/coadd-"
-                )
+                prefix_list.append("/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80606/1/coadd-")
                 suffix_list.append("-80606-4xsubset1.fits")
                 truth_list.append(self.data_root / "VI_ELG_for_CNN_LBG.fits")
 
-                prefix_list.append(
-                    "/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80608/1/coadd-"
-                )
+                prefix_list.append("/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80608/1/coadd-")
                 suffix_list.append("-80608-4xsubset1.fits")
                 truth_list.append(self.data_root / "VI_ELG_for_CNN_LBG.fits")
 
-                prefix_list.append(
-                    "/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80608/2/coadd-"
-                )
+                prefix_list.append("/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80608/2/coadd-")
                 suffix_list.append("-80608-4xsubset2.fits")
                 truth_list.append(self.data_root / "VI_ELG_for_CNN_LBG.fits")
 
-                prefix_list.append(
-                    "/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80608/3/coadd-"
-                )
+                prefix_list.append("/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80608/3/coadd-")
                 suffix_list.append("-80608-4xsubset3.fits")
                 truth_list.append(self.data_root / "VI_ELG_for_CNN_LBG.fits")
 
@@ -921,9 +855,7 @@ class LBGIngestor:
                 #### tile 80606 loa 1x depth
                 for subset in range(1, 3):
                     prefix_list.append(
-                        "/global/cfs/cdirs/desi/spectro/redux/loa/tiles/1x_depth/80606/"
-                        + str(subset)
-                        + "/coadd-"
+                        "/global/cfs/cdirs/desi/spectro/redux/loa/tiles/1x_depth/80606/" + str(subset) + "/coadd-"
                     )
                     suffix_list.append("-80606-1x_depth-" + str(subset) + ".fits")
                     truth_list.append(self.data_root / "VI_ELG_for_CNN_LBG.fits")
@@ -931,9 +863,7 @@ class LBGIngestor:
                 #### tile 80608 loa 1x depth
                 for subset in range(1, 6):
                     prefix_list.append(
-                        "/global/cfs/cdirs/desi/spectro/redux/loa/tiles/1x_depth/80608/"
-                        + str(subset)
-                        + "/coadd-"
+                        "/global/cfs/cdirs/desi/spectro/redux/loa/tiles/1x_depth/80608/" + str(subset) + "/coadd-"
                     )
                     suffix_list.append("-80608-1x_depth-" + str(subset) + ".fits")
                     truth_list.append(self.data_root / "VI_ELG_for_CNN_LBG.fits")
@@ -943,21 +873,15 @@ class LBGIngestor:
 
             if "4x" in depths:
                 # QSO sample
-                prefix_list.append(
-                    "/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80605/1/coadd-"
-                )
+                prefix_list.append("/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80605/1/coadd-")
                 suffix_list.append("-80605-4xsubset1.fits")
                 truth_list.append(self.data_root / "VI_QSO_for_CNN_LBG.fits")
 
-                prefix_list.append(
-                    "/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80607/1/coadd-"
-                )
+                prefix_list.append("/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80607/1/coadd-")
                 suffix_list.append("-80607-4xsubset1.fits")
                 truth_list.append(self.data_root / "VI_QSO_for_CNN_LBG.fits")
 
-                prefix_list.append(
-                    "/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80607/2/coadd-"
-                )
+                prefix_list.append("/global/cfs/cdirs/desi/spectro/redux/fuji/tiles/4x_depth/80607/2/coadd-")
                 suffix_list.append("-80607-4xsubset2.fits")
                 truth_list.append(self.data_root / "VI_QSO_for_CNN_LBG.fits")
 
@@ -965,9 +889,7 @@ class LBGIngestor:
                 #### tile 80605 loa 1x depth
                 for subset in range(1, 5):
                     prefix_list.append(
-                        "/global/cfs/cdirs/desi/spectro/redux/loa/tiles/1x_depth/80605/"
-                        + str(subset)
-                        + "/coadd-"
+                        "/global/cfs/cdirs/desi/spectro/redux/loa/tiles/1x_depth/80605/" + str(subset) + "/coadd-"
                     )
                     suffix_list.append("-80605-1x_depth-" + str(subset) + ".fits")
                     truth_list.append(self.data_root / "VI_QSO_for_CNN_LBG.fits")
@@ -975,9 +897,7 @@ class LBGIngestor:
                 #### tile 80607 loa 1x depth
                 for subset in range(1, 5):
                     prefix_list.append(
-                        "/global/cfs/cdirs/desi/spectro/redux/loa/tiles/1x_depth/80607/"
-                        + str(subset)
-                        + "/coadd-"
+                        "/global/cfs/cdirs/desi/spectro/redux/loa/tiles/1x_depth/80607/" + str(subset) + "/coadd-"
                     )
                     suffix_list.append("-80607-1x_depth-" + str(subset) + ".fits")
                     truth_list.append(self.data_root / "VI_QSO_for_CNN_LBG.fits")
@@ -986,23 +906,17 @@ class LBGIngestor:
             if "all" in sample:
                 sample = "even odd"
             pixel_list = [0, 1, 2, 3]
-            prefix_list.append(
-                "/global/cfs/cdirs/desi/users/raichoor/laelbg/simulated_LBGs/coadd-"
-            )
+            prefix_list.append("/global/cfs/cdirs/desi/users/raichoor/laelbg/simulated_LBGs/coadd-")
             prefix = str(vi_dir / "simu_coadd_new/coadd-lbg-")
             suffix = "-120min-22.5mag24.5-dmag0.5-2.0z4.5.fits"
             tids_even, tids_odd = None, None
             if "even" in sample:
                 truth = str(vi_dir / "simu_coadd_new/lbg_0_even_100_300.fits")
-                tids_even, X_even, Y_even, z_even = self.read_pixels_desi(
-                    prefix, suffix, pixel_list, truth
-                )
+                tids_even, X_even, Y_even, z_even = self.read_pixels_desi(prefix, suffix, pixel_list, truth)
             if "odd" in sample:
                 pixel_list = [0, 1, 2, 3]
                 truth = str(vi_dir / "simu_coadd_new/lbg_0_odd_100_300.fits")
-                tids_odd, X_odd, Y_odd, z_odd = self.read_pixels_desi(
-                    prefix, suffix, pixel_list, truth
-                )
+                tids_odd, X_odd, Y_odd, z_odd = self.read_pixels_desi(prefix, suffix, pixel_list, truth)
             if tids_even is not None and tids_odd is not None:
                 tids = np.concatenate((tids_even, tids_odd), axis=0)
                 X = np.concatenate((X_even, X_odd), axis=0)
@@ -1057,9 +971,7 @@ class LBGIngestor:
             mean = np.mean(flux, axis=1, keepdims=True)
             std = np.std(flux, axis=1, keepdims=True)
 
-            assert np.all(
-                std > 0
-            ), "Standard deviation is zero for at least one spectrum."
+            assert np.all(std > 0), "Standard deviation is zero for at least one spectrum."
             normalized = (flux - mean) / std
 
         if is_1d:
@@ -1135,7 +1047,10 @@ class LBGIngestor:
         n_windows : int, optional
             Number of wavelength windows to use for noise/amplitude estimation.
         n_augment : int, optional
-            Number of augmented samples to create per original LBG spectrum.
+            Total number of LBG-like output samples to keep per original
+            spectrum, including the unchanged original copy. This therefore
+            adds ``n_augment - 1`` new augmented spectra per original
+            LBG/LAE/LBGEA source.
         shuffle : bool, optional
             Whether to shuffle the final augmented dataset.
         do_zscore : bool, optional
@@ -1235,15 +1150,11 @@ class LBGIngestor:
 
         # simple argument checks
         assert len(redshift_range) == 2, "redshift_range must be a tuple of length 2"
-        assert (
-            redshift_range[0] < redshift_range[1]
-        ), "redshift_range[0] must be less than redshift_range[1]"
+        assert redshift_range[0] < redshift_range[1], "redshift_range[0] must be less than redshift_range[1]"
         assert n_windows > 0, "n_windows must be greater than 0"
         assert n_augment >= 1, "n_augment must be at least 1"
 
-        assert (
-            len(wl_template) == templates.shape[1]
-        ), "wl_template must match templates data shape"
+        assert len(wl_template) == templates.shape[1], "wl_template must match templates data shape"
 
         ## z_score both X and templates to be consistent
         # if do_zscore:
@@ -1272,9 +1183,7 @@ class LBGIngestor:
         X_lbg_aug = np.zeros((len(tids_no_contam) * n_augment, X.shape[1]))
         z_lbg_aug = np.zeros(len(tids_no_contam) * n_augment, dtype=float)
 
-        z_draw = self.rng.uniform(
-            redshift_range[0], redshift_range[1], size=len(tids_no_contam) * (n_augment)
-        )
+        z_draw = self.rng.uniform(redshift_range[0], redshift_range[1], size=len(tids_no_contam) * (n_augment))
 
         # tags and ids are kept on augmented spectra
         Y_lbg_aug = np.repeat(Y_no_contam, n_augment, axis=0)
@@ -1327,9 +1236,7 @@ class LBGIngestor:
                     )
 
                     if do_zscore:
-                        new_flux = self.zscore_spectra(
-                            new_flux, sigma_clip_level=sigma_clip_level
-                        )
+                        new_flux = self.zscore_spectra(new_flux, sigma_clip_level=sigma_clip_level)
 
                     X_lbg_aug[spec_index, :] = new_flux
 
@@ -1341,9 +1248,7 @@ class LBGIngestor:
         depths_final = np.concatenate((depth_lbg_aug, depth_contam))
 
         ## recreate is_augmented to include the contaminants (non-augmented)
-        is_augmented_final = np.concatenate(
-            (is_augmented, np.zeros(len(tids_contam), dtype=bool))
-        )
+        is_augmented_final = np.concatenate((is_augmented, np.zeros(len(tids_contam), dtype=bool)))
 
         # shuffle data if requested
         if shuffle:
@@ -1357,9 +1262,7 @@ class LBGIngestor:
             depths_final = depths_final[shuffler]
 
         if return_ivar:
-            raise ValueError(
-                "return_ivar=True is only supported for method='ivar'."
-            )
+            raise ValueError("return_ivar=True is only supported for method='ivar'.")
 
         return X_final, Y_final, z_final, tids_final, is_augmented_final, depths_final
 
@@ -1409,9 +1312,7 @@ class LBGIngestor:
             edge_window_end = wave_edge + wavelength_window
             wave_to_add = np.arange(self.l_min, wave_edge + dl, dl)
 
-        indexes = np.where(
-            (wave_orig >= edge_window_start) & (wave_orig < edge_window_end)
-        )[0]
+        indexes = np.where((wave_orig >= edge_window_start) & (wave_orig < edge_window_end))[0]
         if len(indexes) == 0:
             raise ValueError("No data in the edge window to compute mean flux")
 
@@ -1443,19 +1344,12 @@ class LBGIngestor:
         assert rescale_flux > 0, "Rescale factor must be positive"
 
         flux_to_add = rescale_flux * template_interp(wave_to_add)
-        noise = self.rng.normal(
-            0.0, flux_std if not do_zscore else 1, size=len(wave_to_add)
-        )
+        noise = self.rng.normal(0.0, flux_std if not do_zscore else 1, size=len(wave_to_add))
         flux_to_add += noise
 
-        # --- z-score
         if do_zscore:
-            flux_to_add = self.zscore_spectra(
-                flux_to_add, sigma_clip_level=sigma_clip_level
-            )
-            flux_orig = self.zscore_spectra(
-                flux_orig, sigma_clip_level=sigma_clip_level
-            )
+            flux_to_add = self.zscore_spectra(flux_to_add, sigma_clip_level=sigma_clip_level)
+            flux_orig = self.zscore_spectra(flux_orig, sigma_clip_level=sigma_clip_level)
 
         if blend_window > 0:
             if redshift_factor <= 1:
@@ -1472,15 +1366,10 @@ class LBGIngestor:
                 obs_w = new_wave[obs_mask]
                 tpl_w = wave_to_add[tpl_mask]
 
-                w_obs = 0.5 * (
-                    1
-                    + np.cos(np.pi * (obs_w - blend_start) / (blend_end - blend_start))
-                )
+                w_obs = 0.5 * (1 + np.cos(np.pi * (obs_w - blend_start) / (blend_end - blend_start)))
                 w_tpl = 1 - w_obs
 
-                blended_flux_obs = w_obs * flux_orig[obs_mask] + w_tpl * np.interp(
-                    obs_w, tpl_w, flux_to_add[tpl_mask]
-                )
+                blended_flux_obs = w_obs * flux_orig[obs_mask] + w_tpl * np.interp(obs_w, tpl_w, flux_to_add[tpl_mask])
                 flux_orig[obs_mask] = blended_flux_obs
 
                 blended_flux_tpl = np.interp(tpl_w, obs_w, blended_flux_obs)
@@ -1494,10 +1383,6 @@ class LBGIngestor:
             combined_flux = np.concatenate((flux_to_add, flux_orig))
 
         return self._resample_flux(combined_wave, combined_flux, wave_orig)
-
-    # ------------------------------------------------------------------
-    # ivar-aware augmentation (new method)
-    # ------------------------------------------------------------------
 
     def _augment_redshift_ivar(
         self,
@@ -1557,9 +1442,7 @@ class LBGIngestor:
             blue_edge = max(blue_edge, float(blue_cut_aug) * factor)
         valid = (wave >= blue_edge) & (wave <= red_edge)
 
-        template = np.interp(
-            wave, wl_template * (1.0 + z_new), spec_template, left=0.0, right=0.0
-        )
+        template = np.interp(wave, wl_template * (1.0 + z_new), spec_template, left=0.0, right=0.0)
 
         # Build seam masks: a blue seam exists if there is any template-only
         # region below blue_edge; a red seam if there is any above red_edge.
@@ -1581,11 +1464,7 @@ class LBGIngestor:
             f_seam = shifted_flux[seam_union]
             t_seam = template[seam_union]
             denom = float(np.sum(w_seam * t_seam * t_seam))
-            scale = (
-                float(np.sum(w_seam * f_seam * t_seam) / denom)
-                if denom > 0.0
-                else 1.0
-            )
+            scale = float(np.sum(w_seam * f_seam * t_seam) / denom) if denom > 0.0 else 1.0
             template = template * scale
 
         sigma = np.zeros_like(wave)
@@ -1612,14 +1491,12 @@ class LBGIngestor:
                 # The cosine blend mixes two independent noise realizations
                 # (source noise in shifted_flux, freshly drawn noise in fill),
                 # giving a per-pixel variance of (w^2 + (1-w)^2) * sigma^2,
-                # which is < sigma^2 inside the seam 
+                # which is < sigma^2 inside the seam
                 # (e.g for w=0.5 we have a variance of 0.5sigma^2 instead of sigma^2).
                 # Add an independent compensating term so total variance matches
                 # 1/ivar_orig and stays consistent with the (untouched) output ivar.
                 comp_var = (2.0 * w_obs * (1.0 - w_obs)) * (sigma[m] ** 2)
-                blended = blended + self.rng.normal(
-                    0.0, 1.0, size=blended.shape
-                ) * np.sqrt(comp_var)
+                blended = blended + self.rng.normal(0.0, 1.0, size=blended.shape) * np.sqrt(comp_var)
                 new_flux[m] = blended
 
         return new_flux, ivar_orig.copy()
@@ -1648,19 +1525,13 @@ class LBGIngestor:
             len(redshift_range) == 2 and redshift_range[0] < redshift_range[1]
         ), "redshift_range must be (z_min, z_max) with z_min < z_max"
         assert n_augment >= 1, "n_augment must be >= 1"
+        assert len(wl_template) == templates.shape[1], "wl_template must match templates data shape"
         assert (
-            len(wl_template) == templates.shape[1]
-        ), "wl_template must match templates data shape"
-        assert ivar is not None and ivar.shape == X.shape, (
-            "ivar must be supplied with the same shape as X for method='ivar'"
-        )
+            ivar is not None and ivar.shape == X.shape
+        ), "ivar must be supplied with the same shape as X for method='ivar'"
 
         if n_augment == 1:
-            X_out = (
-                self.zscore_spectra(X, sigma_clip_level=sigma_clip_level)
-                if do_zscore
-                else X
-            )
+            X_out = self.zscore_spectra(X, sigma_clip_level=sigma_clip_level) if do_zscore else X
             base = (X_out, Y, z, tids, np.zeros(len(tids), dtype=bool), depth)
             if return_ivar:
                 return (*base, ivar)
@@ -1680,9 +1551,7 @@ class LBGIngestor:
         depth_lbg_out = np.repeat(depth[idx_lbg], n_augment, axis=0)
         is_aug = np.zeros(n_total_lbg, dtype=bool)
 
-        z_draw = self.rng.uniform(
-            redshift_range[0], redshift_range[1], size=n_total_lbg
-        )
+        z_draw = self.rng.uniform(redshift_range[0], redshift_range[1], size=n_total_lbg)
 
         for i, src in enumerate(idx_lbg):
             spec_type = self.spectra_types[int(np.argmax(Y[src]))]
@@ -1697,9 +1566,7 @@ class LBGIngestor:
                     continue
                 is_aug[k] = True
                 z_lbg_out[k] = z_draw[k]
-                template = templates[
-                    self.rng.choice(self.template_id_to_index[spec_type])
-                ]
+                template = templates[self.rng.choice(self.template_id_to_index[spec_type])]
                 new_flux, new_ivar = self._augment_redshift_ivar(
                     flux_orig=X[src],
                     ivar_orig=ivar[src],
@@ -1722,14 +1589,10 @@ class LBGIngestor:
         Y_final = np.vstack((Y_lbg_out, Y[idx_contam]))
         tids_final = np.concatenate((tids_lbg_out, tids[idx_contam]))
         depth_final = np.concatenate((depth_lbg_out, depth[idx_contam]))
-        is_aug_final = np.concatenate(
-            (is_aug, np.zeros(idx_contam.size, dtype=bool))
-        )
+        is_aug_final = np.concatenate((is_aug, np.zeros(idx_contam.size, dtype=bool)))
 
         if do_zscore:
-            X_final = self.zscore_spectra(
-                X_final, sigma_clip_level=sigma_clip_level
-            )
+            X_final = self.zscore_spectra(X_final, sigma_clip_level=sigma_clip_level)
 
         if shuffle:
             order = self.rng.permutation(len(tids_final))
@@ -1764,9 +1627,7 @@ class LBGIngestor:
         """ "
         Compute box and offset for a given absorption line at redshift z.
         """
-        wave_to_i = interp1d(
-            self.wave, np.arange(len(self.wave)), bounds_error=False, fill_value=-1
-        )
+        wave_to_i = interp1d(self.wave, np.arange(len(self.wave)), bounds_error=False, fill_value=-1)
         wave_line = (1 + z) * self.absorber_IGM[line]
         pos = wave_to_i(wave_line) / len(self.wave) * nboxes
         ipos = np.floor(pos).astype(int)

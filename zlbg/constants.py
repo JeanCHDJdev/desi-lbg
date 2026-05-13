@@ -3,6 +3,23 @@ Single source of truth for spectral type lists, line catalogs,
 and absorber wavelength dictionaries used across zlbg.
 """
 
+from typing import Literal, TypedDict
+
+
+class MetricDefinition(TypedDict):
+    """Definition of a named scalar metric built from classifier probabilities."""
+
+    good: tuple[str, ...]
+    bad: tuple[str, ...]
+    score_mode: Literal[
+        "max_times_inverse_max",
+        "max_minus_max",
+        "grouped_fraction",
+        "sum_minus_max",
+        "logsumexp_margin",
+    ]
+
+
 LBG_LIKE_TYPES: tuple[str, ...] = ("LBG", "LBGEA", "LAE")
 CONTAMINANT_TYPES: tuple[str, ...] = ("QSO", "ELG")
 CONTRACTED_SPECTRA_TYPES: list[str] = ["UNKNOWN", "ELG", "QSO", "LBG", "BAD"]
@@ -30,18 +47,61 @@ CLASS_LABEL_ALIASES: dict[str, str] = {
     "LBGME": "LBGEA",
 }
 
-METRIC_DEFINITIONS: dict[str, dict[str, tuple[str, ...]]] = {
+METRIC_DEFINITIONS: dict[str, MetricDefinition] = {
     "default": {
         "good": LBG_LIKE_TYPES,
         "bad": CONTAMINANT_TYPES,
+        "score_mode": "max_times_inverse_max",
     },
     "exclude_lbg": {
         "good": ("LBGEA", "LAE"),
         "bad": ("LBG",) + CONTAMINANT_TYPES,
+        "score_mode": "max_times_inverse_max",
     },
     "no_lbg": {
         "good": ("LBGEA", "LAE"),
         "bad": CONTAMINANT_TYPES,
+        "score_mode": "max_times_inverse_max",
+    },
+    "default_max_minus_max": {
+        "good": LBG_LIKE_TYPES,
+        "bad": CONTAMINANT_TYPES,
+        "score_mode": "max_minus_max",
+    },
+    "exclude_lbg_max_minus_max": {
+        "good": ("LBGEA", "LAE"),
+        "bad": ("LBG",) + CONTAMINANT_TYPES,
+        "score_mode": "max_minus_max",
+    },
+    "no_lbg_max_minus_max": {
+        "good": ("LBGEA", "LAE"),
+        "bad": CONTAMINANT_TYPES,
+        "score_mode": "max_minus_max",
+    },
+    "default_grouped_fraction": {
+        "good": LBG_LIKE_TYPES,
+        "bad": CONTAMINANT_TYPES,
+        "score_mode": "grouped_fraction",
+    },
+    "exclude_lbg_grouped_fraction": {
+        "good": ("LBGEA", "LAE"),
+        "bad": ("LBG",) + CONTAMINANT_TYPES,
+        "score_mode": "grouped_fraction",
+    },
+    "no_lbg_grouped_fraction": {
+        "good": ("LBGEA", "LAE"),
+        "bad": CONTAMINANT_TYPES,
+        "score_mode": "grouped_fraction",
+    },
+    "sum_good_minus_max_bad": {
+        "good": LBG_LIKE_TYPES,
+        "bad": CONTAMINANT_TYPES,
+        "score_mode": "sum_minus_max",
+    },
+    "logsumexp_margin": {
+        "good": LBG_LIKE_TYPES,
+        "bad": CONTAMINANT_TYPES,
+        "score_mode": "logsumexp_margin",
     },
 }
 
@@ -56,30 +116,33 @@ DEFAULT_KNN_CONFIG: dict[str, object] = {
 }
 
 DEFAULT_CLASSIFIER_CONFIG: dict[str, object] = {
-    "epochs": 30,
-    "batch_size": 256,
+    "epochs": 40,
+    "batch_size": 1024,
     "learning_rate": 1e-3,
     "early_stopping_patience": 8,
     "hidden_dims": [128, 64],
     "dropout": 0.3,
     "l2": 1e-4,
     # one of: "inverse_freq" (cap-clipped, current default),
-    # "balanced" (sklearn-style, uncapped), "none" (no weighting)
+    # "balanced" (uncapped), "none" (no weighting)
     "class_weight_strategy": "inverse_freq",
     "class_weight_cap": 10.0,
     "embed_layer": "repr",
-    # one of: "cross_entropy" (default) | "focal" (Lin et al. 2017,
-    # focuses gradient on hard / minority examples).
+    # one of: "cross_entropy" (Lin et al, 2017)
     "loss_type": "cross_entropy",
     "focal_gamma": 2.0,
 }
 
-DEFAULT_CONTRASTIVE_TRAIN_CONFIG: dict[str, object] = {
+DEFAULT_ZLBG_CONFIG: dict[str, object] = {
+    "temperature": 0.15,
+    "seed": 123,
+    "reg_conv": 0.0,
+    "proj_dim": 128,
     "epochs": 30,
-    "batch_size": 512,
-    "learning_rate": 2e-3,
+    "batch_size": 2048,
+    "learning_rate": 5e-4,
     "early_stopping_patience": 8,
-    "balanced_batches": False,
+    "balanced_batches": True,
     "balanced_n_zbins": 8,
 }
 
@@ -88,6 +151,7 @@ DEFAULT_QUASARNET_CONFIG: dict[str, object] = {
     "epochs": 50,
     "batch_size": 64,
     "early_stopping_patience": 6,
+    "seed": 123,
 }
 
 # Stages of the contrastive (zlbg) backend that can be trained
@@ -146,12 +210,12 @@ DEFAULT_SHARED_TRAINING_CONFIGS: dict[str, dict[str, object]] = {
     },
 }
 
-# Human-readable plot labels for common run-name fragments.
 RUN_LABEL_ALIASES: dict[str, str] = {
-    "no_aug": "No z-aug",
-    "aug": "Aug",
-    "mimic_vi": "VI-matched",
-    "merge_val_with_train": "No val",
+    "aug": "Base",
+    "aug_merge_val_with_train": "Base+Val",
+    "no_aug": "Base (no z-aug)",
+    "no_aug_merge_val_with_train": "Base+Val (no z-aug)",
+    "no_aug_mimic_vi_merge_val_with_train": "VI-matched, No val",
 }
 
 VI_SPECTYPE_TYPES: list[str] = [

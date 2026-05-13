@@ -111,9 +111,7 @@ def build_split_arrays(
     split_frames: dict[str, pd.DataFrame],
     ingestor: zing.LBGIngestor,
     contract_labels: bool,
-) -> dict[
-    str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]
-]:
+) -> dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
     """Convert split DataFrames to the standard array tuples."""
     arrays: dict[str, tuple] = {}
     for split_name, frame in split_frames.items():
@@ -165,12 +163,8 @@ def build_weight_matrix(
         items = [tuple(item) for item in relationships]
 
     for left_name, right_name, value in items:
-        assert (
-            left_name in spectra_types
-        ), f"Relationship class '{left_name}' not in spectra_types {spectra_types}"
-        assert (
-            right_name in spectra_types
-        ), f"Relationship class '{right_name}' not in spectra_types {spectra_types}"
+        assert left_name in spectra_types, f"Relationship class '{left_name}' not in spectra_types {spectra_types}"
+        assert right_name in spectra_types, f"Relationship class '{right_name}' not in spectra_types {spectra_types}"
         left = spectra_types.index(left_name)
         right = spectra_types.index(right_name)
         weight_matrix[left, right] = float(value)

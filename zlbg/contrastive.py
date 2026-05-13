@@ -53,9 +53,7 @@ class ContrastiveLearning:
             self.logger = logging.getLogger(self.__class__.__name__)
             if not self.logger.handlers:
                 handler = logging.StreamHandler()
-                formatter = logging.Formatter(
-                    "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-                )
+                formatter = logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
                 handler.setFormatter(formatter)
                 self.logger.addHandler(handler)
                 self.logger.setLevel(logging.INFO)
@@ -134,9 +132,7 @@ class ContrastiveLearning:
         sq_dists = np.maximum(2.0 - 2.0 * (emb @ emb.T), 0.0)
         eye = np.eye(n, dtype=bool)
         pos_mask = (rel > 0) & ~eye
-        alignment = (
-            float(np.mean(sq_dists[pos_mask])) if pos_mask.any() else float("nan")
-        )
+        alignment = float(np.mean(sq_dists[pos_mask])) if pos_mask.any() else float("nan")
         off_diag = ~eye
         uniformity = float(np.log(np.mean(np.exp(-t * sq_dists[off_diag]))))
         return alignment, uniformity
@@ -190,7 +186,9 @@ class ContrastiveLearning:
             labels: [B] integer labels
             z: [B] redshift values
             delta_z: float redshift difference threshold
-            weight_matrix: optional [C, C] class weights
+            weight_matrix: optional [C, C] class relationship weights. When
+                provided, this defines the full class-pair relationship matrix,
+                including off-diagonal cross-class positives.
         Returns:
             [B, B] relationships matrix
         """
@@ -198,14 +196,13 @@ class ContrastiveLearning:
         is_lbg = tf.cast(is_lbg, tf.bool)
 
         labels = tf.reshape(labels, [-1, 1])  # [B, 1]
-        base_rel = tf.cast(tf.equal(labels, tf.transpose(labels)), tf.float32)
-
         if weight_matrix is not None:
             anchor_labels = tf.squeeze(labels, axis=1)
             positive_labels = tf.squeeze(tf.transpose(labels), axis=0)
             anchor_weights = tf.gather(weight_matrix, anchor_labels)
-            pairwise_weights = tf.gather(anchor_weights, positive_labels, axis=1)
-            base_rel *= pairwise_weights
+            base_rel = tf.gather(anchor_weights, positive_labels, axis=1)
+        else:
+            base_rel = tf.cast(tf.equal(labels, tf.transpose(labels)), tf.float32)
 
         if z is not None and (delta_z is not None or sigma_z is not None):
             # |z_i - z_j|
@@ -236,9 +233,7 @@ class ContrastiveLearning:
 
         return relationships
 
-    def _build_balanced_pools(
-        self, y: np.ndarray, z: np.ndarray, n_zbins: int
-    ) -> list[np.ndarray]:
+    def _build_balanced_pools(self, y: np.ndarray, z: np.ndarray, n_zbins: int) -> list[np.ndarray]:
         """Group sample indices into (class, z-bin) cells.
 
         Non-LBG-like classes are kept as single-cell pools (no z-binning) since
@@ -306,9 +301,7 @@ class ContrastiveLearning:
                 batch = self.rng.choice(batch, size=batch_size, replace=False)
             elif batch.size < batch_size:
                 fill = self.rng.integers(0, n_pools, size=batch_size - batch.size)
-                extras = np.concatenate(
-                    [self.rng.choice(pools[k], size=1) for k in fill]
-                )
+                extras = np.concatenate([self.rng.choice(pools[k], size=1) for k in fill])
                 batch = np.concatenate([batch, extras])
             self.rng.shuffle(batch)
             yield batch
@@ -382,9 +375,10 @@ class ContrastiveLearning:
         warmup_steps = WARMUP_EPOCHS * n_batches
         if verbosity:
             self.logger.info(
-                "LR: linear warmup 0 -> %.2e over %d epochs (%d steps), "
-                "then constant (clipnorm=1.0)",
-                base_lr, WARMUP_EPOCHS, warmup_steps,
+                "LR: linear warmup 0 -> %.2e over %d epochs (%d steps), " "then constant (clipnorm=1.0)",
+                base_lr,
+                WARMUP_EPOCHS,
+                warmup_steps,
             )
         optimizer = Adam(learning_rate=0.0, clipnorm=1.0)
         global_step = 0
@@ -409,34 +403,22 @@ class ContrastiveLearning:
         best_val_loss = np.inf
         patience_counter = 0
 
-        weight_matrix = (
-            tf.convert_to_tensor(weight_matrix, dtype=tf.float32)
-            if weight_matrix is not None
-            else None
-        )
+        weight_matrix = tf.convert_to_tensor(weight_matrix, dtype=tf.float32) if weight_matrix is not None else None
         if weight_matrix is not None:
             wm_np = weight_matrix.numpy()
-            assert wm_np.ndim == 2 and wm_np.shape[0] == wm_np.shape[1], (
-                f"weight_matrix must be a square 2D array, got shape {wm_np.shape}"
-            )
+            assert (
+                wm_np.ndim == 2 and wm_np.shape[0] == wm_np.shape[1]
+            ), f"weight_matrix must be a square 2D array, got shape {wm_np.shape}"
             sym_diff = float(np.max(np.abs(wm_np - wm_np.T)))
-            assert sym_diff < 1e-6, (
-                f"weight_matrix must be symmetric (max |W - W.T| = {sym_diff:.2e})"
-            )
+            assert sym_diff < 1e-6, f"weight_matrix must be symmetric (max |W - W.T| = {sym_diff:.2e})"
 
         if delta_z is not None and sigma_z is not None:
-            raise ValueError(
-                "Only None, or one of delta_z or sigma_z should be provided."
-            )
+            raise ValueError("Only None, or one of delta_z or sigma_z should be provided.")
         elif verbosity:
             if delta_z is not None:
-                self.logger.info(
-                    f"Using $\\Delta z = {delta_z}$ for redshift relationships."
-                )
+                self.logger.info(f"Using $\\Delta z = {delta_z}$ for redshift relationships.")
             elif sigma_z is not None:
-                self.logger.info(
-                    f"Using $\\sigma_z = {sigma_z}$ for redshift relationships."
-                )
+                self.logger.info(f"Using $\\sigma_z = {sigma_z}$ for redshift relationships.")
             else:
                 self.logger.info("No redshift weighting will be applied.")
 
@@ -446,9 +428,7 @@ class ContrastiveLearning:
         z_np = z if isinstance(z, np.ndarray) else np.asarray(z)
         balanced_pools = None
         if balanced_batches:
-            balanced_pools = self._build_balanced_pools(
-                y_np, z_np, n_zbins=balanced_n_zbins
-            )
+            balanced_pools = self._build_balanced_pools(y_np, z_np, n_zbins=balanced_n_zbins)
             if verbosity:
                 self.logger.info(
                     "Class+z-bin balanced sampler enabled (n_zbins=%d, %d non-empty cells)",
@@ -547,9 +527,7 @@ class ContrastiveLearning:
                     epoch_losses["train_alignment"].append(align)
                     epoch_losses["train_uniformity"].append(unif)
 
-                    is_lbg_b = self.ingestor.which_type(
-                        batch_y, types=["LBG", "LBGEA", "LAE"]
-                    )
+                    is_lbg_b = self.ingestor.which_type(batch_y, types=["LBG", "LBGEA", "LAE"])
                     last_train_batch = {
                         "embeddings": embeddings.numpy(),
                         "relationships": relationships.numpy(),
@@ -569,13 +547,15 @@ class ContrastiveLearning:
                     pbar.update(1)
 
             if x_val is not None:
-                kwargs = {
-                    "delta_z": delta_z,
-                    "sigma_z": sigma_z,
-                    "weight_matrix": weight_matrix,
-                    "batch_size": batch_size,
-                }
-                val_stats = self.compute_validation_loss(x_val, y_val, z_val, kwargs)
+                val_stats = self.compute_validation_loss(
+                    x_val,
+                    y_val,
+                    z_val,
+                    delta_z=delta_z,
+                    sigma_z=sigma_z,
+                    weight_matrix=weight_matrix,
+                    batch_size=batch_size,
+                )
                 val_loss = val_stats["val_loss"]
 
                 if val_loss < best_val_loss:
@@ -609,9 +589,7 @@ class ContrastiveLearning:
             if verbosity:
                 tr = losses["train_loss"][-1] if losses["train_loss"] else float("nan")
                 vl = losses["val_loss"][-1] if losses["val_loss"] else float("nan")
-                self.logger.info(
-                    f"Epoch {epoch+1}/{epochs} | train={tr:.4f} val={vl:.4f}"
-                )
+                self.logger.info(f"Epoch {epoch+1}/{epochs} | train={tr:.4f} val={vl:.4f}")
 
             if diagnostics_dir is not None and last_train_batch is not None:
                 fig_path = Path(diagnostics_dir) / f"epoch_{epoch+1:03d}.png"
@@ -621,9 +599,7 @@ class ContrastiveLearning:
                         epoch=epoch + 1,
                         train_batch=last_train_batch,
                         val_batch=(
-                            val_stats["last_batch"]
-                            if x_val is not None and "last_batch" in val_stats
-                            else None
+                            val_stats["last_batch"] if x_val is not None and "last_batch" in val_stats else None
                         ),
                     )
                 except Exception as exc:  # noqa: BLE001
@@ -636,7 +612,16 @@ class ContrastiveLearning:
 
         return losses
 
-    def compute_validation_loss(self, x_val, y_val, z_val, kwargs):
+    def compute_validation_loss(
+        self,
+        x_val,
+        y_val,
+        z_val,
+        delta_z,
+        sigma_z,
+        weight_matrix,
+        batch_size,
+    ):
         """
         Compute validation loss over batches to avoid memory issues with large validation sets.
 
@@ -644,17 +629,15 @@ class ContrastiveLearning:
             x_val: Validation input features
             y_val: Validation labels
             z_val: Validation redshifts
-            kwargs: Dictionary containing delta_z, sigma_z, weight_matrix, batch_size
+            delta_z: Redshift relationship threshold used in training.
+            sigma_z: Gaussian redshift scale used in training.
+            weight_matrix: Class relationship matrix used in training.
+            batch_size: Validation batch size. Must match the caller-provided value.
 
         Returns:
             dict with keys ``val_loss``, ``valid_frac``, ``mean_pos_count``,
             ``mean_pos_weight`` (each averaged over validation batches).
         """
-        delta_z = kwargs.get("delta_z", 0.1)
-        sigma_z = kwargs.get("sigma_z", 0.05)
-        weight_matrix = kwargs.get("weight_matrix", None)
-        batch_size = kwargs.get("batch_size", 256)
-
         n_samples = len(x_val)
         n_batches = (n_samples + batch_size - 1) // batch_size  # ceil division
 
@@ -712,9 +695,7 @@ class ContrastiveLearning:
                 alignments.append(align)
                 uniformities.append(unif)
 
-                is_lbg_b = self.ingestor.which_type(
-                    batch_y, types=["LBG", "LBGEA", "LAE"]
-                )
+                is_lbg_b = self.ingestor.which_type(batch_y, types=["LBG", "LBGEA", "LAE"])
                 last_val_batch = {
                     "embeddings": embeddings.numpy(),
                     "relationships": relationships.numpy(),
@@ -735,9 +716,7 @@ class ContrastiveLearning:
 
         total_valid = float(np.sum(n_valids))
         if total_valid > 0:
-            weighted_val_loss = float(
-                np.sum(np.asarray(val_losses) * np.asarray(n_valids)) / total_valid
-            )
+            weighted_val_loss = float(np.sum(np.asarray(val_losses) * np.asarray(n_valids)) / total_valid)
         else:
             weighted_val_loss = float(np.mean(val_losses))
 
@@ -746,8 +725,8 @@ class ContrastiveLearning:
             "valid_frac": float(np.mean(valid_fracs)),
             "mean_pos_count": float(np.mean(pos_counts)),
             "mean_pos_weight": float(np.mean(pos_weights)),
-            "alignment": float(np.nanmean(alignments)) if len(alignments) else float("nan"),
-            "uniformity": float(np.mean(uniformities)) if len(uniformities) else float("nan"),
+            "alignment": (float(np.nanmean(alignments)) if len(alignments) else float("nan")),
+            "uniformity": (float(np.mean(uniformities)) if len(uniformities) else float("nan")),
             "last_batch": last_val_batch,
         }
 
@@ -758,7 +737,7 @@ class ContrastiveLearning:
         with open(config, "r") as f:
             config = yaml.safe_load(f)
 
-        zlbg_config = config.get("zlbg", {})
+        train_config = config["train"]
 
         ingestor = zing.LBGIngestor(
             l_min=config["ingestor"]["l_min"],
@@ -770,9 +749,10 @@ class ContrastiveLearning:
         return ContrastiveLearning(
             model=model,
             ingestor=ingestor,
-            temperature=config.get("temperature", zlbg_config.get("temperature", 0.1)),
-            seed=config.get("seed", zlbg_config.get("seed", 123)),
+            temperature=float(train_config["temperature"]),
+            seed=int(train_config["seed"]),
         )
+
 
 def backbone(input_shape, reg_conv=0, verbosity=False) -> Model:
     X_input = Input(input_shape)
@@ -805,7 +785,8 @@ def backbone(input_shape, reg_conv=0, verbosity=False) -> Model:
     X = Activation("relu", name="fc_activation")(X)
     return X_input, X
 
-def twin_encoder(input_shape, reg_conv=0, proj_dim=64, verbosity=False) -> Model:
+
+def twin_encoder(input_shape, reg_conv=0, proj_dim=128, verbosity=False) -> Model:
     """
     Encoder model for contrastive learning.
 
@@ -832,7 +813,6 @@ def twin_encoder(input_shape, reg_conv=0, proj_dim=64, verbosity=False) -> Model
     # ``fc_activation`` inside ``backbone``. Used for downstream linear/MLP
     # probes and the kNN regressor.
 
-    # 2-layer MLP projection head used only for the contrastive loss.
     z = Dense(
         h.shape[-1],
         activation=None,
@@ -847,9 +827,7 @@ def twin_encoder(input_shape, reg_conv=0, proj_dim=64, verbosity=False) -> Model
         name="proj_fc2",
         kernel_regularizer=regularizers.l2(reg_conv),
     )(z)
-    embeddings = Lambda(
-        lambda t: tf.math.l2_normalize(t, axis=1), name="embeddings"
-    )(z)
+    embeddings = Lambda(lambda t: tf.math.l2_normalize(t, axis=1), name="embeddings")(z)
 
     model = Model(inputs=X_input, outputs=embeddings, name="Encoder")
 
@@ -869,6 +847,7 @@ def get_representation_model(encoder: Model) -> Model:
     """
     repr_layer = encoder.get_layer("fc_activation")
     return Model(inputs=encoder.inputs, outputs=repr_layer.output, name="Representation")
+
 
 def similarity(model, x1, x2):
     z1 = model(x1)

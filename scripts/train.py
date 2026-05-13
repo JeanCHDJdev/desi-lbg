@@ -54,9 +54,7 @@ def get_logger(name: str, log_path: Path | None = None) -> logging.Logger:
     if logger.handlers:
         return logger
 
-    formatter = logging.Formatter(
-        "%(asctime)s - %(levelname)s - %(name)s - %(message)s"
-    )
+    formatter = logging.Formatter("%(asctime)s - %(levelname)s - %(name)s - %(message)s")
     stream_handler = logging.StreamHandler()
     stream_handler.setFormatter(formatter)
     logger.addHandler(stream_handler)
@@ -126,9 +124,7 @@ def train_contrastive_runs(
     to be consistent across backends for a given run name.
     """
     experiment_paths = zfile.get_experiment_paths(model_index, data_number)
-    data_dir, base_config, base_ids_description = zfile.load_source_artifacts(
-        data_number
-    )
+    data_dir, base_config, base_ids_description = zfile.load_source_artifacts(data_number)
     base_split_frames = zfile.load_saved_split_frames(data_dir)
     zlbg_root = experiment_paths["zlbg_root"]
     zlbg_root.mkdir(parents=True, exist_ok=True)
@@ -137,9 +133,7 @@ def train_contrastive_runs(
         run_dir = zlbg_root / run_name
         log_path = run_dir / "training.log"
         run_logger = get_logger(f"zlbg.train.{model_index}.{run_name}", log_path)
-        run_logger.info(
-            "Starting zlbg contrastive run '%s' (stages=%s)", run_name, stages
-        )
+        run_logger.info("Starting zlbg contrastive run '%s' (stages=%s)", run_name, stages)
         run_logger.info("Data directory: %s", data_dir)
 
         backend_dir = run_dir / "backend"
@@ -200,8 +194,7 @@ def train_contrastive_runs(
         if "encoder" in stages:
             if model_path.exists() and not overwrite:
                 run_logger.info(
-                    "Encoder %s already exists; loading instead of retraining "
-                    "(pass --overwrite to retrain).",
+                    "Encoder %s already exists; loading instead of retraining " "(pass --overwrite to retrain).",
                     model_path,
                 )
                 encoder = tf.keras.models.load_model(model_path, safe_mode=False)
@@ -226,12 +219,10 @@ def train_contrastive_runs(
                     x_val_input = ztrain.get_model_input_array(encoder, X_val)
 
                 if not has_val:
-                    run_logger.info(
-                        "No validation set (merged into train). Training without validation."
-                    )
+                    run_logger.info("No validation set (merged into train). Training without validation.")
                 run_logger.info(
                     "train config: %s",
-                    {k: v for k, v in train_config.items() if k != "weight_matrix"},
+                    {k: v for k, v in train_config.items()},
                 )
                 run_logger.info("Training contrastive encoder (%d bins)...", nbins)
                 losses = contrastive.train(
@@ -244,9 +235,7 @@ def train_contrastive_runs(
                     epochs=int(train_config["epochs"]),
                     batch_size=int(train_config["batch_size"]),
                     learning_rate=float(train_config["learning_rate"]),
-                    early_stopping_patience=int(
-                        train_config["early_stopping_patience"]
-                    ),
+                    early_stopping_patience=int(train_config["early_stopping_patience"]),
                     weight_matrix=train_config.get("weight_matrix"),
                     delta_z=train_config.get("delta_z"),
                     sigma_z=train_config.get("sigma_z"),
@@ -259,9 +248,7 @@ def train_contrastive_runs(
                 # -- save encoder artefacts --
                 backend_dir.mkdir(parents=True, exist_ok=True)
                 training_dir.mkdir(parents=True, exist_ok=True)
-                tf.keras.models.save_model(
-                    contrastive.model, model_path, overwrite=True
-                )
+                tf.keras.models.save_model(contrastive.model, model_path, overwrite=True)
                 np.savez(training_dir / "training_losses.npz", **losses)
                 zfile.save_yaml(run_config, training_dir / "training_config.yaml")
                 zfile.save_ids_description(
@@ -348,9 +335,7 @@ def train_quasarnet_runs(
     qnet_cfg = base_config.get("quasarnet", {})
     nb_boxes = int(qnet_cfg.get("nb_boxes", DEFAULT_QUASARNET_CONFIG["nb_boxes"]))
     qnet_epochs = int(qnet_cfg.get("epochs", DEFAULT_QUASARNET_CONFIG["epochs"]))
-    qnet_batch_size = int(
-        qnet_cfg.get("batch_size", DEFAULT_QUASARNET_CONFIG["batch_size"])
-    )
+    qnet_batch_size = int(qnet_cfg.get("batch_size", DEFAULT_QUASARNET_CONFIG["batch_size"]))
     qnet_es_patience = int(
         qnet_cfg.get(
             "early_stopping_patience",
@@ -464,9 +449,7 @@ def train_quasarnet_runs(
                 )
             )
         else:
-            run_logger.info(
-                "No validation set (merged into train or empty). Training without validation."
-            )
+            run_logger.info("No validation set (merged into train or empty). Training without validation.")
         run_logger.info(
             "quasarnet config: nb_boxes=%d, epochs=%d, batch_size=%d, es_patience=%d",
             nb_boxes,
@@ -583,20 +566,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--data-number",
         type=int,
         default=None,
-        help=(
-            "Data split index (data/data_{n}). "
-            "Omit to use the fiducial split (data/data_fiducial)."
-        ),
+        help=("Data split index (data/data_{n}). " "Omit to use the fiducial split (data/data_fiducial)."),
     )
     parser.add_argument(
         "--run-name",
         nargs="+",
         dest="run_names",
         default=None,
-        help=(
-            "Restrict training to one or more explicit run names "
-            "(space-separated, e.g. --run-name aug no_aug)."
-        ),
+        help=("Restrict training to one or more explicit run names " "(space-separated, e.g. --run-name aug no_aug)."),
     )
     parser.add_argument(
         "--training-config-file",
@@ -624,10 +601,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--nproc",
         type=int,
         default=None,
-        help=(
-            "Number of threads for TF inter/intra-op parallelism. "
-            "Defaults to system CPU count."
-        ),
+        help=("Number of threads for TF inter/intra-op parallelism. " "Defaults to system CPU count."),
     )
     parser.add_argument(
         "--cpu",
