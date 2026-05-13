@@ -244,13 +244,9 @@ def plot_redshift_distributions(
         axes = np.array([axes])
 
     if spectra_types is None:
-        spectra_types = sorted(
-            set().union(*(df["gal_type"].unique() for df in split_frames.values()))
-        )
+        spectra_types = sorted(set().union(*(df["gal_type"].unique() for df in split_frames.values())))
     cmap = plt.get_cmap("jet_r")
-    colours = {
-        t: cmap(i / max(len(spectra_types) - 1, 1)) for i, t in enumerate(spectra_types)
-    }
+    colours = {t: cmap(i / max(len(spectra_types) - 1, 1)) for i, t in enumerate(spectra_types)}
 
     for ax, split_name in zip(axes.flat, split_names):
         df = split_frames[split_name]
@@ -428,8 +424,7 @@ def _plot_class_centroid_sim(ax: plt.Axes, batch: dict) -> None:
     labels = np.asarray(batch.get("labels", []), dtype=int)
     class_names = list(batch.get("class_names", []))
     if emb.size == 0 or labels.size == 0 or not class_names:
-        ax.text(0.5, 0.5, "no embeddings", ha="center", va="center",
-                transform=ax.transAxes)
+        ax.text(0.5, 0.5, "no embeddings", ha="center", va="center", transform=ax.transAxes)
         ax.set_axis_off()
         return
 
@@ -462,9 +457,15 @@ def _plot_class_centroid_sim(ax: plt.Axes, batch: dict) -> None:
         for j in range(n_cls):
             v = sim[i, j]
             if np.isfinite(v):
-                ax.text(j, i, f"{v:.2f}", ha="center", va="center",
-                        fontsize=7,
-                        color="white" if abs(v) > 0.5 else "black")
+                ax.text(
+                    j,
+                    i,
+                    f"{v:.2f}",
+                    ha="center",
+                    va="center",
+                    fontsize=7,
+                    color="white" if abs(v) > 0.5 else "black",
+                )
     plt.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
 
 
@@ -487,8 +488,14 @@ def _plot_batch_composition(
     labels = np.asarray(train_batch.get("labels", []), dtype=int)
     class_names = list(train_batch.get("class_names", []))
     if labels.size == 0 or not class_names:
-        ax.text(0.5, 0.5, "no labels in batch", ha="center", va="center",
-                transform=ax.transAxes)
+        ax.text(
+            0.5,
+            0.5,
+            "no labels in batch",
+            ha="center",
+            va="center",
+            transform=ax.transAxes,
+        )
         ax.set_axis_off()
         return
 
@@ -498,23 +505,35 @@ def _plot_batch_composition(
 
     x = np.arange(n_cls)
     width = 0.4
-    ax.bar(x - width / 2, train_counts, width, color="steelblue",
-           edgecolor="black", linewidth=0.6, label=f"train (B={labels.size})")
+    ax.bar(
+        x - width / 2,
+        train_counts,
+        width,
+        color="steelblue",
+        edgecolor="black",
+        linewidth=0.6,
+        label=f"train (B={labels.size})",
+    )
     for i, c in enumerate(train_counts):
         if c > 0:
-            ax.text(i - width / 2, c, str(int(c)), ha="center", va="bottom",
-                    fontsize=8)
+            ax.text(i - width / 2, c, str(int(c)), ha="center", va="bottom", fontsize=8)
 
     if val_batch is not None and "labels" in val_batch:
         v_labels = np.asarray(val_batch["labels"], dtype=int)
         val_counts, _ = np.histogram(v_labels, bins=bins)
-        ax.bar(x + width / 2, val_counts, width, color="firebrick",
-               edgecolor="black", linewidth=0.6, alpha=0.7,
-               label=f"val (B={v_labels.size})")
+        ax.bar(
+            x + width / 2,
+            val_counts,
+            width,
+            color="firebrick",
+            edgecolor="black",
+            linewidth=0.6,
+            alpha=0.7,
+            label=f"val (B={v_labels.size})",
+        )
         for i, c in enumerate(val_counts):
             if c > 0:
-                ax.text(i + width / 2, c, str(int(c)), ha="center",
-                        va="bottom", fontsize=8)
+                ax.text(i + width / 2, c, str(int(c)), ha="center", va="bottom", fontsize=8)
 
     ax.set_xticks(x)
     ax.set_xticklabels(class_names, rotation=30, ha="right", fontsize=9)
@@ -529,8 +548,14 @@ def _plot_batch_composition(
     if is_lbg.size and is_lbg.any():
         ax2 = ax.twinx()
         z_lbg = z[is_lbg]
-        ax2.hist(z_lbg, bins=20, histtype="step", color="orange",
-                 linewidth=1.6, label=f"LBG-like z (n={z_lbg.size})")
+        ax2.hist(
+            z_lbg,
+            bins=20,
+            histtype="step",
+            color="orange",
+            linewidth=1.6,
+            label=f"LBG-like z (n={z_lbg.size})",
+        )
         ax2.set_ylabel("LBG-like z count", color="orange", fontsize=9)
         ax2.tick_params(axis="y", labelcolor="orange")
         ax2.legend(fontsize=8, loc="upper right")
@@ -609,17 +634,43 @@ def plot_epoch_diagnostics(
     # rel = weight_matrix[c_i, c_j] is built in [0, 1].
     weight_bins = np.linspace(0.0, 1.0, 50)
     ax = axes[0]
-    _hist(ax, tr["weights_lbg"], weight_bins,
-          alpha=0.6, label="train LBG-LBG", color="steelblue")
-    _hist(ax, tr["weights_other"], weight_bins,
-          alpha=0.6, label="train other", color="lightsteelblue")
+    _hist(
+        ax,
+        tr["weights_lbg"],
+        weight_bins,
+        alpha=0.6,
+        label="train LBG-LBG",
+        color="steelblue",
+    )
+    _hist(
+        ax,
+        tr["weights_other"],
+        weight_bins,
+        alpha=0.6,
+        label="train other",
+        color="lightsteelblue",
+    )
     if vl is not None:
-        _hist(ax, vl["weights_lbg"], weight_bins, alpha=0.8,
-              label="val LBG-LBG", color="firebrick",
-              histtype="step", linewidth=1.5)
-        _hist(ax, vl["weights_other"], weight_bins, alpha=0.8,
-              label="val other", color="salmon",
-              histtype="step", linewidth=1.5)
+        _hist(
+            ax,
+            vl["weights_lbg"],
+            weight_bins,
+            alpha=0.8,
+            label="val LBG-LBG",
+            color="firebrick",
+            histtype="step",
+            linewidth=1.5,
+        )
+        _hist(
+            ax,
+            vl["weights_other"],
+            weight_bins,
+            alpha=0.8,
+            label="val other",
+            color="salmon",
+            histtype="step",
+            linewidth=1.5,
+        )
     ax.set_xlabel("Soft positive weight (rel > 0)")
     ax.set_ylabel("Count")
     ax.legend(fontsize=8)
@@ -627,22 +678,51 @@ def plot_epoch_diagnostics(
 
     sim_bins = np.linspace(-1.0, 1.0, 60)
     ax = axes[1]
-    _hist(ax, tr["sim_pos_lbg"], sim_bins,
-          alpha=0.5, label="train pos LBG", color="steelblue")
-    _hist(ax, tr["sim_pos_other"], sim_bins,
-          alpha=0.5, label="train pos other", color="lightsteelblue")
-    _hist(ax, tr["sim_neg"], sim_bins,
-          alpha=0.4, label="train neg", color="gray")
+    _hist(
+        ax,
+        tr["sim_pos_lbg"],
+        sim_bins,
+        alpha=0.5,
+        label="train pos LBG",
+        color="steelblue",
+    )
+    _hist(
+        ax,
+        tr["sim_pos_other"],
+        sim_bins,
+        alpha=0.5,
+        label="train pos other",
+        color="lightsteelblue",
+    )
+    _hist(ax, tr["sim_neg"], sim_bins, alpha=0.4, label="train neg", color="gray")
     if vl is not None:
-        _hist(ax, vl["sim_pos_lbg"], sim_bins,
-              label="val pos LBG", color="firebrick",
-              histtype="step", linewidth=1.5)
-        _hist(ax, vl["sim_pos_other"], sim_bins,
-              label="val pos other", color="salmon",
-              histtype="step", linewidth=1.5)
-        _hist(ax, vl["sim_neg"], sim_bins,
-              label="val neg", color="black",
-              histtype="step", linewidth=1.0)
+        _hist(
+            ax,
+            vl["sim_pos_lbg"],
+            sim_bins,
+            label="val pos LBG",
+            color="firebrick",
+            histtype="step",
+            linewidth=1.5,
+        )
+        _hist(
+            ax,
+            vl["sim_pos_other"],
+            sim_bins,
+            label="val pos other",
+            color="salmon",
+            histtype="step",
+            linewidth=1.5,
+        )
+        _hist(
+            ax,
+            vl["sim_neg"],
+            sim_bins,
+            label="val neg",
+            color="black",
+            histtype="step",
+            linewidth=1.0,
+        )
     ax.set_xlabel("Cosine similarity")
     ax.set_ylabel("Count")
     ax.legend(fontsize=7)

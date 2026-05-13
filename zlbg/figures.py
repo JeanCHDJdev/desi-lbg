@@ -39,6 +39,7 @@ from zlbg.constants import (
     DEFAULT_RUN_COLORS,
     LBG_LIKE_TYPES,
     METRIC_DEFINITIONS,
+    MetricDefinition,
     RUN_LABEL_ALIASES,
 )
 
@@ -47,43 +48,14 @@ logger = logging.getLogger(__name__)
 
 def _get_run_colors(run_names: list[str]) -> dict[str, str]:
     """Assign a unique color to each run name."""
-    return {
-        name: DEFAULT_RUN_COLORS[i % len(DEFAULT_RUN_COLORS)]
-        for i, name in enumerate(run_names)
-    }
+    return {name: DEFAULT_RUN_COLORS[i % len(DEFAULT_RUN_COLORS)] for i, name in enumerate(run_names)}
 
 
 def _format_run_label(run_name: str) -> str:
-    """Convert an internal run slug into a human-readable plot label."""
-    remaining = run_name
-    parts: list[str] = []
-    fragments = sorted(
-        RUN_LABEL_ALIASES.items(), key=lambda item: len(item[0]), reverse=True
-    )
-
-    while remaining:
-        matched = False
-        for fragment, label in fragments:
-            if remaining == fragment:
-                parts.append(label)
-                remaining = ""
-                matched = True
-                break
-            if remaining.startswith(f"{fragment}_"):
-                parts.append(label)
-                remaining = remaining[len(fragment) + 1 :]
-                matched = True
-                break
-        if matched:
-            continue
-
-        if "_" in remaining:
-            head, remaining = remaining.split("_", 1)
-        else:
-            head, remaining = remaining, ""
-        parts.append(head.replace("_", " ").title())
-
-    return ", ".join(parts) if parts else run_name
+    """Convert run name into a human-readable plot label."""
+    if run_name in RUN_LABEL_ALIASES:
+        return RUN_LABEL_ALIASES[run_name]
+    return run_name.replace("_", " ").title()
 
 
 def resolve_data_number(model_index: int, run_name: str) -> int | None:
@@ -138,6 +110,7 @@ def get_run_dir(model_index: int, run_name: str, backend: str = "zlbg") -> Path:
 # ---------------------------------------------------------------------------
 # Artifact loaders
 # ---------------------------------------------------------------------------
+
 
 def load_training_losses(model_index: int, run_name: str) -> dict[str, np.ndarray]:
     """Load contrastive training losses from ``training/training_losses.npz``.
@@ -301,7 +274,31 @@ def describe_zlbg_metric(metric_name: str = "default") -> str:
     definition = _resolve_metric_definition(metric_name)
     good = ", ".join(definition["good"])
     bad = ", ".join(definition["bad"])
+    if definition["score_mode"] == "logsumexp_margin":
+        return f"renorm01(logsumexp([{good}]) - logsumexp([{bad}]))"
+    if definition["score_mode"] == "max_minus_max":
+        return f"0.5 * (1 + max([{good}]) - max([{bad}]))"
+    if definition["score_mode"] == "grouped_fraction":
+        return f"sum([{good}]) / (sum([{good}]) + sum([{bad}]))"
+    if definition["score_mode"] == "sum_minus_max":
+        return f"0.5 * (1 + sum([{good}]) - max([{bad}]))"
     return f"max([{good}]) * (1 - max([{bad}]))"
+
+
+def _logsumexp_probability_extreme(n_terms: int, *, maximize: bool) -> float:
+    """Return an extremal logsumexp value for a probability group.
+
+    Under normalized class probabilities, a group's logsumexp is minimized when
+    all entries are zero and maximized when one entry is one and the rest are
+    zero.
+    """
+    if n_terms <= 0:
+        return 0.0
+
+    values = np.zeros(n_terms, dtype=float)
+    if maximize:
+        values[0] = 1.0
+    return float(np.logaddexp.reduce(values))
 
 
 def compute_zlbg_metric(
@@ -320,41 +317,80 @@ def compute_zlbg_metric(
     metric_name : str
         Named metric definition. ``"default"`` uses LBG-like classes as good
         and contaminants as bad. ``"exclude_lbg"`` and aliases keep only LAE
-        and LBGEA as good while treating LBG as bad.
+        and LBGEA as good while treating LBG as bad. ``"default_max_minus_max"``
+        and its ``exclude_lbg`` / ``no_lbg`` variants use
+        ``renorm01(max(good) - max(bad))``. ``"default_grouped_fraction"`` and
+        its ``exclude_lbg`` / ``no_lbg`` variants compute the good-group share
+        within the explicitly modeled good-plus-bad mass. ``"sum_good_minus_max_bad"``
+        sums the LBG-like classes, subtracts the strongest contaminant, and
+        rescales the resulting margin to ``[0, 1]``. ``"logsumexp_margin"``
+        takes a logsumexp difference between target and contaminant groups and
+        rescales that margin to ``[0, 1]``.
 
     Returns
     -------
     np.ndarray
-        Per-object score clipped to ``[0, 1]``.
+        Per-object score in ``[0, 1]``.
     """
     probabilities = np.asarray(y_pred_probs)
     if probabilities.ndim != 2:
-        raise ValueError(
-            "y_pred_probs must be a 2D array with shape (n_samples, n_classes)."
-        )
+        raise ValueError("y_pred_probs must be a 2D array with shape (n_samples, n_classes).")
 
     definition = _resolve_metric_definition(metric_name)
     canonical_labels = [_normalize_classifier_label(label) for label in class_labels]
-    good_indices = [
-        idx for idx, label in enumerate(canonical_labels)
-        if label in definition["good"]
-    ]
-    bad_indices = [
-        idx for idx, label in enumerate(canonical_labels)
-        if label in definition["bad"]
-    ]
+    good_indices = [idx for idx, label in enumerate(canonical_labels) if label in definition["good"]]
+    bad_indices = [idx for idx, label in enumerate(canonical_labels) if label in definition["bad"]]
 
     if not good_indices:
-        raise ValueError(
-            f"Metric '{metric_name}' could not find any good classes in {list(class_labels)}."
-        )
+        raise ValueError(f"Metric '{metric_name}' could not find any good classes in {list(class_labels)}.")
 
-    good = np.max(probabilities[:, good_indices], axis=1)
     if bad_indices:
-        bad = np.max(probabilities[:, bad_indices], axis=1)
+        bad_max = np.max(probabilities[:, bad_indices], axis=1)
     else:
-        bad = np.zeros(len(probabilities), dtype=probabilities.dtype)
-    return np.clip(good * (1.0 - bad), 0.0, 1.0)
+        bad_max = np.zeros(len(probabilities), dtype=probabilities.dtype)
+
+    score_mode = definition["score_mode"]
+    if score_mode == "max_times_inverse_max":
+        good = np.max(probabilities[:, good_indices], axis=1)
+        score = good * (1.0 - bad_max)
+    elif score_mode == "max_minus_max":
+        good = np.max(probabilities[:, good_indices], axis=1)
+        raw_margin = good - bad_max
+        # For normalized class probabilities, the margin lies in [-1, 1].
+        score = 0.5 * (raw_margin + 1.0)
+    elif score_mode == "grouped_fraction":
+        good = np.sum(probabilities[:, good_indices], axis=1)
+        bad = np.sum(probabilities[:, bad_indices], axis=1)
+        denominator = good + bad
+        score = np.divide(
+            good,
+            denominator,
+            out=np.full_like(good, 0.5),
+            where=denominator > 0.0,
+        )
+    elif score_mode == "sum_minus_max":
+        good = np.sum(probabilities[:, good_indices], axis=1)
+        raw_margin = good - bad_max
+        # For normalized class probabilities, the margin lies in [-1, 1].
+        score = 0.5 * (raw_margin + 1.0)
+    elif score_mode == "logsumexp_margin":
+        good = np.logaddexp.reduce(probabilities[:, good_indices], axis=1)
+        if bad_indices:
+            bad = np.logaddexp.reduce(probabilities[:, bad_indices], axis=1)
+        else:
+            bad = np.zeros(len(probabilities), dtype=probabilities.dtype)
+
+        raw_margin = good - bad
+        raw_min = _logsumexp_probability_extreme(len(good_indices), maximize=False) - _logsumexp_probability_extreme(
+            len(bad_indices), maximize=True
+        )
+        raw_max = _logsumexp_probability_extreme(len(good_indices), maximize=True) - _logsumexp_probability_extreme(
+            len(bad_indices), maximize=False
+        )
+        score = (raw_margin - raw_min) / (raw_max - raw_min)
+    else:
+        raise ValueError(f"Metric '{metric_name}' uses unsupported score mode '{score_mode}'.")
+    return score
 
 
 def compute_lbgnet_confidence(
@@ -382,9 +418,7 @@ def compute_lbgnet_confidence(
     c_line, _, z_pred = process_preds(list(predictions), list(lines))
     sorted_confidences = -np.sort(-c_line.T, axis=1)
     if confidence_rank < 1 or confidence_rank > sorted_confidences.shape[1]:
-        raise ValueError(
-            "confidence_rank must be between 1 and the number of available lines."
-        )
+        raise ValueError("confidence_rank must be between 1 and the number of available lines.")
     scores = sorted_confidences[:, confidence_rank - 1]
     return scores, np.asarray(z_pred)
 
@@ -435,9 +469,7 @@ def evaluate_zlbg_run(
     classifier_config = load_classifier_config(model_index, run_name)
     resolved_labels = classifier_config.get("class_labels", class_labels)
     if resolved_labels is None:
-        raise ValueError(
-            "class_labels must be provided when classifier_config.yaml has no class_labels."
-        )
+        raise ValueError("class_labels must be provided when classifier_config.yaml has no class_labels.")
 
     # Downstream heads (kNN regressor, MLP classifier) are trained on the
     # *representation* (pre-projection); the encoder's main output is the
@@ -511,20 +543,19 @@ def _normalize_classifier_label(label: str) -> str:
     return CLASS_LABEL_ALIASES.get(normalized, label.strip().upper())
 
 
-def _resolve_metric_definition(metric_name: str) -> dict[str, tuple[str, ...]]:
+def _resolve_metric_definition(metric_name: str) -> MetricDefinition:
     """Return the good/bad class definition for a named zlbg metric."""
     key = metric_name.strip().lower()
     if key not in METRIC_DEFINITIONS:
         available = ", ".join(sorted(METRIC_DEFINITIONS))
-        raise ValueError(
-            f"Unknown metric '{metric_name}'. Available metrics: {available}."
-        )
+        raise ValueError(f"Unknown metric '{metric_name}'. Available metrics: {available}.")
     return METRIC_DEFINITIONS[key]
 
 
 # ---------------------------------------------------------------------------
 # Figure functions
 # ---------------------------------------------------------------------------
+
 
 def plot_training_losses(
     pm: PlotManager,
@@ -562,9 +593,24 @@ def plot_training_losses(
             train_loss = losses["train_loss"]
             val_loss = losses["val_loss"]
             epochs = np.arange(1, len(train_loss) + 1)
-            ax.plot(epochs, train_loss, "-o", color=color, label=f"{run_label} train", markersize=4)
+            ax.plot(
+                epochs,
+                train_loss,
+                "-o",
+                color=color,
+                label=f"{run_label} train",
+                markersize=4,
+            )
             if len(val_loss) > 0:
-                ax.plot(epochs, val_loss, "--s", color=color, label=f"{run_label} val", markersize=4, alpha=0.7)
+                ax.plot(
+                    epochs,
+                    val_loss,
+                    "--s",
+                    color=color,
+                    label=f"{run_label} val",
+                    markersize=4,
+                    alpha=0.7,
+                )
         ax.set_xlabel("Epoch")
         ax.set_ylabel("Loss")
         ax.set_title("Contrastive training")
@@ -620,11 +666,7 @@ def plot_contrastive_diagnostics(
     ]
     colors = _get_run_colors(run_names)
     fig_label = "-".join(run_names)
-    fig_name = (
-        f"{prefix}contrastive_diagnostics_{fig_label}"
-        if prefix
-        else f"contrastive_diagnostics_{fig_label}"
-    )
+    fig_name = f"{prefix}contrastive_diagnostics_{fig_label}" if prefix else f"contrastive_diagnostics_{fig_label}"
     fig_name = f"training_losses/{fig_name}"
 
     with pm.make_plot(fig_name, figsize=(15, 8), nrows=2, ncols=3) as (fig, axes):
@@ -638,23 +680,29 @@ def plot_contrastive_diagnostics(
                 train_key = f"train_{key}"
                 val_key = f"val_{key}"
                 if train_key not in losses:
-                    logger.warning(
-                        "Run %s has no '%s' diagnostic; skipping.", run_name, train_key
-                    )
+                    logger.warning("Run %s has no '%s' diagnostic; skipping.", run_name, train_key)
                     continue
                 train_series = np.asarray(losses[train_key])
                 epochs = np.arange(1, len(train_series) + 1)
                 ax.plot(
-                    epochs, train_series, "-o", color=color,
-                    label=f"{run_label} train", markersize=4,
+                    epochs,
+                    train_series,
+                    "-o",
+                    color=color,
+                    label=f"{run_label} train",
+                    markersize=4,
                 )
                 if val_key in losses:
                     val_series = np.asarray(losses[val_key])
                     if len(val_series) > 0:
                         ax.plot(
-                            epochs[: len(val_series)], val_series, "--s",
-                            color=color, label=f"{run_label} val",
-                            markersize=4, alpha=0.7,
+                            epochs[: len(val_series)],
+                            val_series,
+                            "--s",
+                            color=color,
+                            label=f"{run_label} val",
+                            markersize=4,
+                            alpha=0.7,
                         )
             ax.set_xlabel("Epoch")
             ax.set_ylabel(ylabel)
@@ -662,7 +710,7 @@ def plot_contrastive_diagnostics(
         ax_list[0].set_ylim(0.0, 1.05)
         ax_list[0].legend(fontsize=9)
         # hide any unused subplot
-        for ax in ax_list[len(metrics):]:
+        for ax in ax_list[len(metrics) :]:
             ax.set_visible(False)
 
     logger.info("Saved contrastive diagnostics figure: %s", fig_name)
@@ -702,12 +750,42 @@ def plot_classifier_history(
             run_label = _format_run_label(run_name)
             history = load_classifier_history(model_index, run_name)
             epochs = np.arange(1, len(history["loss"]) + 1)
-            axes[0].plot(epochs, history["loss"], "-o", color=color, label=f"{run_label} train", markersize=4)
+            axes[0].plot(
+                epochs,
+                history["loss"],
+                "-o",
+                color=color,
+                label=f"{run_label} train",
+                markersize=4,
+            )
             if "val_loss" in history:
-                axes[0].plot(epochs, history["val_loss"], "--s", color=color, label=f"{run_label} val", markersize=4, alpha=0.7)
-            axes[1].plot(epochs, history["accuracy"], "-o", color=color, label=f"{run_label} train", markersize=4)
+                axes[0].plot(
+                    epochs,
+                    history["val_loss"],
+                    "--s",
+                    color=color,
+                    label=f"{run_label} val",
+                    markersize=4,
+                    alpha=0.7,
+                )
+            axes[1].plot(
+                epochs,
+                history["accuracy"],
+                "-o",
+                color=color,
+                label=f"{run_label} train",
+                markersize=4,
+            )
             if "val_accuracy" in history:
-                axes[1].plot(epochs, history["val_accuracy"], "--s", color=color, label=f"{run_label} val", markersize=4, alpha=0.7)
+                axes[1].plot(
+                    epochs,
+                    history["val_accuracy"],
+                    "--s",
+                    color=color,
+                    label=f"{run_label} val",
+                    markersize=4,
+                    alpha=0.7,
+                )
         axes[0].set_xlabel("Epoch")
         axes[0].set_ylabel("Loss")
         axes[0].set_title("Classifier loss")
@@ -762,15 +840,17 @@ def plot_redshift_hexbin(
 
     if n_lbg_sel > 0:
         outlier_rate = (
-            np.sum(np.abs(z_true[selection & is_lbg] - z_pred[selection & is_lbg]) > width)
-            / n_lbg_sel
-            * 100.0
+            np.sum(np.abs(z_true[selection & is_lbg] - z_pred[selection & is_lbg]) > width) / n_lbg_sel * 100.0
         )
     else:
         outlier_rate = 0.0
 
     _dz_metrics = zdiag.eval_purity_efficiency_z(
-        selection, z_pred=z_pred, z_true=z_true, is_lbg=is_lbg, width=width,
+        selection,
+        z_pred=z_pred,
+        z_true=z_true,
+        is_lbg=is_lbg,
+        width=width,
     )
     efficiency, purity = _dz_metrics["efficiency"], _dz_metrics["purity"]
 
@@ -779,32 +859,69 @@ def plot_redshift_hexbin(
     run_label = _format_run_label(run_name)
     with pm.make_plot(fig_name, figsize=(7, 6)) as (fig, ax):
         hb = ax.hexbin(
-            z_true[selection], z_pred[selection],
-            gridsize=70, cmap="plasma", mincnt=1,
+            z_true[selection],
+            z_pred[selection],
+            gridsize=70,
+            cmap="plasma",
+            mincnt=1,
         )
         fig.colorbar(hb, ax=ax, label="N")
         ax.plot([2.0, 4.5], [2.0, 4.5], color="cyan", linestyle="--", alpha=0.5, linewidth=1)
-        ax.plot([2.0 - width, 4.5 - width], [2.0, 4.5], color="cyan", linestyle="--", alpha=0.5, linewidth=0.7)
-        ax.plot([2.0 + width, 4.5 + width], [2.0, 4.5], color="cyan", linestyle="--", alpha=0.5, linewidth=0.7)
+        ax.plot(
+            [2.0 - width, 4.5 - width],
+            [2.0, 4.5],
+            color="cyan",
+            linestyle="--",
+            alpha=0.5,
+            linewidth=0.7,
+        )
+        ax.plot(
+            [2.0 + width, 4.5 + width],
+            [2.0, 4.5],
+            color="cyan",
+            linestyle="--",
+            alpha=0.5,
+            linewidth=0.7,
+        )
         ax.set_xlim(2.0, 4.5)
         ax.set_ylim(2.0, 4.5)
         ax.set_xlabel("True redshift")
         ax.set_ylabel(f"{net_label} redshift")
         ax.set_title(f"{net_label} — {run_label}")
 
-        textstr = "\n".join((
-            f"{zdiag.get_label(net_label, 'outlier_rate', metric_type='dz', width=width)}: {outlier_rate:.2f} %",
-            f"{zdiag.get_label(net_label, 'efficiency', metric_type='LBG', width=width)}: {efficiency:.2f} %",
-            f"{zdiag.get_label(net_label, 'purity', metric_type='LBG', width=width)}: {purity:.2f} %",
-        ))
-        ax.text(0.05, 0.95, textstr, transform=ax.transAxes, fontsize=11, va="top", ha="left")
+        textstr = "\n".join(
+            (
+                f"{zdiag.get_label(net_label, 'outlier_rate', metric_type='dz', width=width)}: {outlier_rate:.2f} %",
+                f"{zdiag.get_label(net_label, 'efficiency', metric_type='LBG', width=width)}: {efficiency:.2f} %",
+                f"{zdiag.get_label(net_label, 'purity', metric_type='LBG', width=width)}: {purity:.2f} %",
+            )
+        )
+        ax.text(
+            0.05,
+            0.95,
+            textstr,
+            transform=ax.transAxes,
+            fontsize=11,
+            va="top",
+            ha="left",
+        )
 
-        summary = "\n".join((
-            f"Total: {n_total}",
-            f"Accepted: {n_sel}",
-            f"Rejected: {n_total - n_sel}",
-        ))
-        ax.text(0.95, 0.05, summary, transform=ax.transAxes, fontsize=11, va="bottom", ha="right")
+        summary = "\n".join(
+            (
+                f"Total: {n_total}",
+                f"Accepted: {n_sel}",
+                f"Rejected: {n_total - n_sel}",
+            )
+        )
+        ax.text(
+            0.95,
+            0.05,
+            summary,
+            transform=ax.transAxes,
+            fontsize=11,
+            va="bottom",
+            ha="right",
+        )
 
     logger.info("Saved redshift hexbin figure: %s", fig_name)
 
@@ -873,24 +990,63 @@ def plot_purity_efficiency_curves(
     fig_name = f"{prefix}purity_efficiency_{run_name}" if prefix else f"purity_efficiency_{run_name}"
     fig_name = f"purity_efficiency/{fig_name}"
     run_label = _format_run_label(run_name)
-    with pm.make_plot(fig_name, figsize=(14, 5), nrows=1, ncols=2, sharey=True) as (fig, axes):
+    with pm.make_plot(fig_name, figsize=(14, 5), nrows=1, ncols=2, sharey=True) as (
+        fig,
+        axes,
+    ):
         # Left: threshold scan
-        axes[0].plot(df_dz["cl_th"], df_dz["efficiency"], "-", color="cornflowerblue",
-                     label=f"Efficiency ({zdiag.get_label(net_label, 'efficiency', 'dz', width)})", linewidth=2, alpha=0.8)
-        axes[0].plot(df_dz["cl_th"], df_dz["purity"], ":", color="cornflowerblue",
-                     label=f"Purity ({zdiag.get_label(net_label, 'purity', 'dz', width)})", linewidth=2, alpha=0.8)
-        axes[0].plot(df_lbg["cl_th"], df_lbg["efficiency"], "-", color="crimson",
-                     label=f"Efficiency ({zdiag.get_label(net_label, 'efficiency', 'LBG', width)})", linewidth=2, alpha=0.8)
-        axes[0].plot(df_lbg["cl_th"], df_lbg["purity"], ":", color="crimson",
-                     label=f"Purity ({zdiag.get_label(net_label, 'purity', 'LBG', width)})", linewidth=2, alpha=0.8)
-        if "efficiency_cls" in df_dz.columns:
-            axes[0].plot(df_dz["cl_th"], df_dz["efficiency_cls"], "--", color="cornflowerblue",
-                         label="Efficiency (cls only)", linewidth=2, alpha=0.8)
-
+        axes[0].plot(
+            df_dz["cl_th"],
+            df_dz["efficiency"],
+            "-",
+            color="cornflowerblue",
+            label=f"Efficiency ({zdiag.get_label(net_label, 'efficiency', 'dz', width)})",
+            linewidth=2,
+            alpha=0.8,
+        )
+        axes[0].plot(
+            df_dz["cl_th"],
+            df_dz["purity"],
+            ":",
+            color="cornflowerblue",
+            label=f"Purity ({zdiag.get_label(net_label, 'purity', 'dz', width)})",
+            linewidth=2,
+            alpha=0.8,
+        )
+        axes[0].plot(
+            df_lbg["cl_th"],
+            df_lbg["efficiency"],
+            "-",
+            color="crimson",
+            label=f"Efficiency ({zdiag.get_label(net_label, 'efficiency', 'LBG', width)})",
+            linewidth=2,
+            alpha=0.8,
+        )
+        axes[0].plot(
+            df_lbg["cl_th"],
+            df_lbg["purity"],
+            ":",
+            color="crimson",
+            label=f"Purity ({zdiag.get_label(net_label, 'purity', 'LBG', width)})",
+            linewidth=2,
+            alpha=0.8,
+        )
         if error_bars and "efficiency_lo" in df_dz.columns:
             for df, color in [(df_dz, "cornflowerblue"), (df_lbg, "crimson")]:
-                axes[0].fill_between(df["cl_th"], df["efficiency_lo"], df["efficiency_hi"], color=color, alpha=0.15)
-                axes[0].fill_between(df["cl_th"], df["purity_lo"], df["purity_hi"], color=color, alpha=0.15)
+                axes[0].fill_between(
+                    df["cl_th"],
+                    df["efficiency_lo"],
+                    df["efficiency_hi"],
+                    color=color,
+                    alpha=0.15,
+                )
+                axes[0].fill_between(
+                    df["cl_th"],
+                    df["purity_lo"],
+                    df["purity_hi"],
+                    color=color,
+                    alpha=0.15,
+                )
 
         axes[0].set_xlabel("CL Threshold")
         axes[0].set_ylabel("Percentage [%]")
@@ -903,19 +1059,37 @@ def plot_purity_efficiency_curves(
         # Right: efficiency-purity trade-off
         df_dz_sorted = df_dz.sort_values("efficiency")
         df_lbg_sorted = df_lbg.sort_values("efficiency")
-        axes[1].plot(df_dz_sorted["efficiency"], df_dz_sorted["purity"],
-                     color="cornflowerblue", label="Redshift performance", linewidth=2, alpha=0.8)
-        axes[1].plot(df_lbg_sorted["efficiency"], df_lbg_sorted["purity"],
-                     color="crimson", label="Contaminant selection", linewidth=2, alpha=0.8)
+        axes[1].plot(
+            df_dz_sorted["efficiency"],
+            df_dz_sorted["purity"],
+            color="cornflowerblue",
+            label="Redshift performance",
+            linewidth=2,
+            alpha=0.8,
+        )
+        axes[1].plot(
+            df_lbg_sorted["efficiency"],
+            df_lbg_sorted["purity"],
+            color="crimson",
+            label="Contaminant selection",
+            linewidth=2,
+            alpha=0.8,
+        )
 
         if error_bars and "purity_lo" in df_dz_sorted.columns:
             axes[1].fill_between(
-                df_dz_sorted["efficiency"], df_dz_sorted["purity_lo"], df_dz_sorted["purity_hi"],
-                color="cornflowerblue", alpha=0.15,
+                df_dz_sorted["efficiency"],
+                df_dz_sorted["purity_lo"],
+                df_dz_sorted["purity_hi"],
+                color="cornflowerblue",
+                alpha=0.15,
             )
             axes[1].fill_between(
-                df_lbg_sorted["efficiency"], df_lbg_sorted["purity_lo"], df_lbg_sorted["purity_hi"],
-                color="crimson", alpha=0.15,
+                df_lbg_sorted["efficiency"],
+                df_lbg_sorted["purity_lo"],
+                df_lbg_sorted["purity_hi"],
+                color="crimson",
+                alpha=0.15,
             )
 
         axes[1].set_xlabel("Efficiency [%]")
@@ -1030,7 +1204,14 @@ def plot_data_composition(
             n_unique = split_data.get("n_unique_tids")
             values = [counts.get(cls, 0) for cls in all_classes_sorted]
             color = colors.get(split_name, f"C{i}")
-            bars = ax.bar(x + i * bar_width, values, bar_width, label=split_name, color=color, alpha=0.8)
+            bars = ax.bar(
+                x + i * bar_width,
+                values,
+                bar_width,
+                label=split_name,
+                color=color,
+                alpha=0.8,
+            )
 
             for rect, val in zip(bars, values):
                 if val == 0:
@@ -1040,13 +1221,14 @@ def plot_data_composition(
                     rect.get_x() + rect.get_width() / 2,
                     rect.get_height(),
                     f"{val}\n({pct:.1f}%)",
-                    ha="center", va="bottom", fontsize=7,
+                    ha="center",
+                    va="bottom",
+                    fontsize=7,
                 )
 
             # annotate total + unique TIDs in the legend area
             uid_str = f" / {n_unique} unique" if n_unique is not None else ""
-            ax.bar([], [], color=color, alpha=0.8,
-                   label=f"  └ {n_rows} total{uid_str}")
+            ax.bar([], [], color=color, alpha=0.8, label=f"  └ {n_rows} total{uid_str}")
 
         ax.set_xlabel("Class")
         ax.set_ylabel("Count")
@@ -1057,10 +1239,6 @@ def plot_data_composition(
 
     logger.info("Saved data composition figure: %s", fig_name)
 
-
-# ---------------------------------------------------------------------------
-# ModelFigures convenience class
-# ---------------------------------------------------------------------------
 
 class ModelFigures:
     """Convenience wrapper that ties a model index to a PlotManager."""
@@ -1082,7 +1260,8 @@ class ModelFigures:
 
         logger.info(
             "ModelFigures: model_index=%d, figures_dir=%s",
-            model_index, self.pm.root,
+            model_index,
+            self.pm.root,
         )
 
     @property
@@ -1091,10 +1270,7 @@ class ModelFigures:
         zlbg_root = self.model_root / "zlbg"
         if not zlbg_root.exists():
             return []
-        return sorted(
-            d.name for d in zlbg_root.iterdir()
-            if d.is_dir() and (d / "training").is_dir()
-        )
+        return sorted(d.name for d in zlbg_root.iterdir() if d.is_dir() and (d / "training").is_dir())
 
     @property
     def available_lbgnet_runs(self) -> list[str]:
@@ -1102,10 +1278,7 @@ class ModelFigures:
         lbgnet_root = self.model_root / "lbgnet"
         if not lbgnet_root.exists():
             return []
-        return sorted(
-            d.name for d in lbgnet_root.iterdir()
-            if d.is_dir() and (d / "backend").is_dir()
-        )
+        return sorted(d.name for d in lbgnet_root.iterdir() if d.is_dir() and (d / "backend").is_dir())
 
     def plot_training_losses(self, run_names: str | list[str], **kwargs: Any) -> None:
         """Generate contrastive training loss figure.
@@ -1117,9 +1290,7 @@ class ModelFigures:
         """
         plot_training_losses(self.pm, self.model_index, run_names, **kwargs)
 
-    def plot_contrastive_diagnostics(
-        self, run_names: str | list[str], **kwargs: Any
-    ) -> None:
+    def plot_contrastive_diagnostics(self, run_names: str | list[str], **kwargs: Any) -> None:
         """Generate contrastive batch-composition diagnostics figure.
 
         Parameters
@@ -1155,8 +1326,13 @@ class ModelFigures:
     ) -> None:
         """Generate redshift hexbin figure."""
         plot_redshift_hexbin(
-            self.pm, z_true, z_pred, selection, is_lbg,
-            run_name=run_name, **kwargs,
+            self.pm,
+            z_true,
+            z_pred,
+            selection,
+            is_lbg,
+            run_name=run_name,
+            **kwargs,
         )
 
     def plot_purity_efficiency_curves(
@@ -1170,8 +1346,13 @@ class ModelFigures:
     ) -> tuple[pd.DataFrame, pd.DataFrame]:
         """Generate purity/efficiency figure."""
         return plot_purity_efficiency_curves(
-            self.pm, scores, z_pred, z_true, is_lbg,
-            run_name=run_name, **kwargs,
+            self.pm,
+            scores,
+            z_pred,
+            z_true,
+            is_lbg,
+            run_name=run_name,
+            **kwargs,
         )
 
     def plot_purity_efficiency_grid(
@@ -1191,5 +1372,8 @@ class ModelFigures:
             Subset/order of runs to plot.  Defaults to all.
         """
         plot_purity_efficiency_grid(
-            self.pm, run_curves, run_names=run_names, **kwargs,
+            self.pm,
+            run_curves,
+            run_names=run_names,
+            **kwargs,
         )

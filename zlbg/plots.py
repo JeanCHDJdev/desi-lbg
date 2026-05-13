@@ -328,9 +328,7 @@ class PlotManager:
             **kwargs,
         )
 
-    def save_current_figure(
-        self, name: str, formats: Union[str, list] = "png", **kwargs
-    ):
+    def save_current_figure(self, name: str, formats: Union[str, list] = "png", **kwargs):
         """
         Save the current matplotlib figure.
 

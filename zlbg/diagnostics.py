@@ -30,15 +30,13 @@ def plot_templates(
     fig_1 = plt.figure(1, figsize=(8, 3.6))
 
     hdr = hdu_list["BASIS_VECTORS"].header
-    lamb_rf = np.asarray(
-        hdr["CRVAL1"] + hdr["CDELT1"] * np.arange(hdr["NAXIS1"]), dtype=np.float64
-    )
+    lamb_rf = np.asarray(hdr["CRVAL1"] + hdr["CDELT1"] * np.arange(hdr["NAXIS1"]), dtype=np.float64)
     color_list = ["red", "blue", "violet", "green"]
     label_list = [
-        "LBG (no LAE)",
-        "LBGEA (small LAE)",
-        "LBGEA (medium LAE)",
-        "LAE",
+        "LBGa",
+        "LBGme1",
+        "LBGme2",
+        "LBGse",
     ]
 
     templates = []
@@ -155,9 +153,7 @@ def plot_pca_eigenvalues(lbg_ingestor, pca):
     cam_edges = [(3600, 5930), (5600, 7720), (7470, 9800)]
     cam_colors = ["blue", "green", "red"]
     for i_cam in range(3):
-        plt.axvspan(
-            cam_edges[i_cam][0], cam_edges[i_cam][1], color=cam_colors[i_cam], alpha=0.1
-        )
+        plt.axvspan(cam_edges[i_cam][0], cam_edges[i_cam][1], color=cam_colors[i_cam], alpha=0.1)
 
     plt.grid()
     plt.legend(loc="upper right", ncols=2)
@@ -207,10 +203,6 @@ def get_label(net, statistic, metric_type="LBG", width=0.1):
 
     return labels[statistic]
 
-
-# ---------------------------------------------------------------------------
-# Core purity / efficiency helpers
-# ---------------------------------------------------------------------------
 
 def eval_purity_efficiency_z(
     sel_cl: np.ndarray,
@@ -336,13 +328,11 @@ def build_purity_efficiency_frames(
     -------
     tuple[pandas.DataFrame, pandas.DataFrame]
         DataFrames for redshift-performance and contaminant-selection curves.
+        The redshift-performance frame includes ``efficiency``,
+        ``z_success_rate``, and ``purity``.
     """
     results_dz = []
     results_lbg = []
-
-    # Recoverable denominator: LBGs whose predicted z is already within `width`
-    # of truth -> upper bound of what any classifier could deliver.
-    n_recoverable = int(np.sum(is_lbg & (np.abs(z_true - z_best) <= width)))
 
     for threshold in thresholds:
         selected = scores > threshold
@@ -353,7 +343,7 @@ def build_purity_efficiency_frames(
         row_dz: dict[str, float] = {
             "cl_th": threshold,
             "efficiency": dz["efficiency"],
-            "efficiency_cls": (dz["k"] / n_recoverable * 100.0) if n_recoverable > 0 else 100.0,
+            "z_success_rate": dz["z_success_rate"],
             "purity": dz["purity"],
         }
         row_lbg: dict[str, float] = {
@@ -363,16 +353,24 @@ def build_purity_efficiency_frames(
         }
 
         if error_bars:
-            row_dz.update(_wilson_ci_row(
-                k_eff=dz["k"], n_eff=dz["n_total"],
-                k_pur=dz["k"], n_pur=dz["n_selected"],
-                confidence_level=confidence_level,
-            ))
-            row_lbg.update(_wilson_ci_row(
-                k_eff=lbg["k"], n_eff=lbg["n_total"],
-                k_pur=lbg["k"], n_pur=lbg["n_selected"],
-                confidence_level=confidence_level,
-            ))
+            row_dz.update(
+                _wilson_ci_row(
+                    k_eff=dz["k"],
+                    n_eff=dz["n_total"],
+                    k_pur=dz["k"],
+                    n_pur=dz["n_selected"],
+                    confidence_level=confidence_level,
+                )
+            )
+            row_lbg.update(
+                _wilson_ci_row(
+                    k_eff=lbg["k"],
+                    n_eff=lbg["n_total"],
+                    k_pur=lbg["k"],
+                    n_pur=lbg["n_selected"],
+                    confidence_level=confidence_level,
+                )
+            )
 
         results_dz.append(row_dz)
         results_lbg.append(row_lbg)
@@ -463,10 +461,7 @@ def populate_efficiency_purity_grid(
         df_lbg_lbgnet["efficiency"],
         linestyle="-",
         color="cornflowerblue",
-        label=(
-            f"Efficiency ({lbgnet_label}) "
-            f"{get_label('lbgnet', 'efficiency', metric_type='LBG', width=width)}"
-        ),
+        label=(f"Efficiency ({lbgnet_label}) " f"{get_label('lbgnet', 'efficiency', metric_type='LBG', width=width)}"),
         linewidth=2,
         alpha=0.8,
     )
@@ -475,10 +470,7 @@ def populate_efficiency_purity_grid(
         df_lbg_lbgnet["purity"],
         linestyle=":",
         color="cornflowerblue",
-        label=(
-            f"Purity ({lbgnet_label}) "
-            f"{get_label('lbgnet', 'purity', metric_type='LBG', width=width)}"
-        ),
+        label=(f"Purity ({lbgnet_label}) " f"{get_label('lbgnet', 'purity', metric_type='LBG', width=width)}"),
         linewidth=2,
         alpha=0.8,
     )
@@ -487,10 +479,7 @@ def populate_efficiency_purity_grid(
         df_lbg_contrast["efficiency"],
         linestyle="-",
         color="firebrick",
-        label=(
-            f"Efficiency ({contrast_label}) "
-            f"{get_label('zlbg', 'efficiency', metric_type='LBG', width=width)}"
-        ),
+        label=(f"Efficiency ({contrast_label}) " f"{get_label('zlbg', 'efficiency', metric_type='LBG', width=width)}"),
         linewidth=2,
         alpha=0.8,
     )
@@ -499,10 +488,7 @@ def populate_efficiency_purity_grid(
         df_lbg_contrast["purity"],
         linestyle=":",
         color="firebrick",
-        label=(
-            f"Purity ({contrast_label}) "
-            f"{get_label('zlbg', 'purity', metric_type='LBG', width=width)}"
-        ),
+        label=(f"Purity ({contrast_label}) " f"{get_label('zlbg', 'purity', metric_type='LBG', width=width)}"),
         linewidth=2,
         alpha=0.8,
     )
@@ -550,10 +536,7 @@ def populate_efficiency_purity_grid(
         df_lbgnet["efficiency"],
         "-",
         color="cornflowerblue",
-        label=(
-            f"Efficiency ({lbgnet_label}) "
-            f"{get_label('lbgnet', 'efficiency', metric_type='dz', width=width)}"
-        ),
+        label=(f"Efficiency ({lbgnet_label}) " f"{get_label('lbgnet', 'efficiency', metric_type='dz', width=width)}"),
         linewidth=2,
         alpha=0.8,
     )
@@ -562,10 +545,7 @@ def populate_efficiency_purity_grid(
         df_lbgnet["purity"],
         ":",
         color="cornflowerblue",
-        label=(
-            f"Purity ({lbgnet_label}) "
-            f"{get_label('lbgnet', 'purity', metric_type='dz', width=width)}"
-        ),
+        label=(f"Purity ({lbgnet_label}) " f"{get_label('lbgnet', 'purity', metric_type='dz', width=width)}"),
         linewidth=2,
         alpha=0.8,
     )
@@ -574,10 +554,7 @@ def populate_efficiency_purity_grid(
         df_contrast["efficiency"],
         "-",
         color="firebrick",
-        label=(
-            f"Efficiency ({contrast_label}) "
-            f"{get_label('zlbg', 'efficiency', metric_type='dz', width=width)}"
-        ),
+        label=(f"Efficiency ({contrast_label}) " f"{get_label('zlbg', 'efficiency', metric_type='dz', width=width)}"),
         linewidth=2,
         alpha=0.8,
     )
@@ -586,10 +563,7 @@ def populate_efficiency_purity_grid(
         df_contrast["purity"],
         ":",
         color="firebrick",
-        label=(
-            f"Purity ({contrast_label}) "
-            f"{get_label('zlbg', 'purity', metric_type='dz', width=width)}"
-        ),
+        label=(f"Purity ({contrast_label}) " f"{get_label('zlbg', 'purity', metric_type='dz', width=width)}"),
         linewidth=2,
         alpha=0.8,
     )
@@ -903,13 +877,12 @@ def plot_aug_method_comparison(
     if idx_anchor.size == 0:
         raise ValueError("No LBG-like anchor rows found in legacy outputs.")
 
-    chosen = rng.choice(
-        idx_anchor, size=min(n_examples, idx_anchor.size), replace=False
-    )
+    chosen = rng.choice(idx_anchor, size=min(n_examples, idx_anchor.size), replace=False)
 
     n_rows = 2 * len(chosen)
     fig, axes = plt.subplots(
-        n_rows, 2,
+        n_rows,
+        2,
         figsize=(13, 2.6 * n_rows),
         sharex=True,
         gridspec_kw={"height_ratios": [3, 1] * len(chosen)},
@@ -930,8 +903,10 @@ def plot_aug_method_comparison(
         first = True
         for s, e in zip(starts, ends):
             ax.axvspan(
-                wave[s], wave[min(e, len(wave) - 1)],
-                color=mask_color, alpha=0.15,
+                wave[s],
+                wave[min(e, len(wave) - 1)],
+                color=mask_color,
+                alpha=0.15,
                 label=label if first else None,
             )
             first = False
@@ -953,29 +928,42 @@ def plot_aug_method_comparison(
         flux_row = 2 * ex_idx
         ivar_row = 2 * ex_idx + 1
 
-        for col_idx, (rf, za, X_aug, ivar_aug_row, label) in enumerate([
-            (rf_legacy, za_legacy, X_legacy, None, "legacy"),
-            (rf_ivar, za_ivar,    X_ivar,
-             None if ivar_ivar is None else ivar_ivar[aug], "ivar"),
-        ]):
+        for col_idx, (rf, za, X_aug, ivar_aug_row, label) in enumerate(
+            [
+                (rf_legacy, za_legacy, X_legacy, None, "legacy"),
+                (
+                    rf_ivar,
+                    za_ivar,
+                    X_ivar,
+                    None if ivar_ivar is None else ivar_ivar[aug],
+                    "ivar",
+                ),
+            ]
+        ):
             ax_flux = axes[flux_row, col_idx]
             ax_ivar = axes[ivar_row, col_idx]
 
             # ---- flux panel ----
             ax_flux.plot(
-                wave, X_legacy[anchor] - 10.0,
-                color="royalblue", lw=0.7,
-                label=fr"original $z_0$={z0:.3f}",
+                wave,
+                X_legacy[anchor] - 10.0,
+                color="royalblue",
+                lw=0.7,
+                label=rf"original $z_0$={z0:.3f}",
             )
             ax_flux.plot(
-                wave * rf, X_legacy[anchor],
-                color="steelblue", lw=0.7,
-                label=fr"shifted to $z={za:.3f}$",
+                wave * rf,
+                X_legacy[anchor],
+                color="steelblue",
+                lw=0.7,
+                label=rf"shifted to $z={za:.3f}$",
             )
             ax_flux.plot(
-                wave, X_aug[aug] + 10.0,
-                color="crimson", lw=0.7,
-                label=fr"{label} aug. $z={za:.3f}$",
+                wave,
+                X_aug[aug] + 10.0,
+                color="crimson",
+                lw=0.7,
+                label=rf"{label} aug. $z={za:.3f}$",
             )
             if ivar_aug_row is not None:
                 sigma = np.zeros_like(wave, dtype=float)
@@ -985,7 +973,8 @@ def plot_aug_method_comparison(
                     wave,
                     X_aug[aug] + 10.0 - sigma,
                     X_aug[aug] + 10.0 + sigma,
-                    color="crimson", alpha=0.2,
+                    color="crimson",
+                    alpha=0.2,
                     label=r"$\pm\sigma$",
                 )
             _highlight_mask(ax_flux, mask_src, label="source mask")
@@ -993,8 +982,12 @@ def plot_aug_method_comparison(
                 ax_flux.axvline(x, color="limegreen", lw=1.5, ls="--", alpha=0.5)
             if blue_cut_aug is not None:
                 ax_flux.axvline(
-                    blue_cut_aug, color="navy", lw=1.5, ls=":", alpha=0.7,
-                    label=fr"blue cut {blue_cut_aug:.0f} A",
+                    blue_cut_aug,
+                    color="navy",
+                    lw=1.5,
+                    ls=":",
+                    alpha=0.7,
+                    label=rf"blue cut {blue_cut_aug:.0f} A",
                 )
             ax_flux.axhline(-10, color="gray", lw=1, ls="--")
             ax_flux.axhline(0, color="gray", lw=1, ls="--")
@@ -1017,24 +1010,31 @@ def plot_aug_method_comparison(
             # detector envelope — it is not shifted in wavelength. Template
             # fill noise is drawn directly from this curve.
             ax_ivar.plot(
-                wave, ivar_src,
-                color="royalblue", lw=0.7,
+                wave,
+                ivar_src,
+                color="royalblue",
+                lw=0.7,
                 label="source ivar (detector)",
             )
             if ivar_aug_row is not None:
                 ax_ivar.plot(
-                    wave, ivar_aug_row,
-                    color="crimson", lw=0.7, ls="--",
+                    wave,
+                    ivar_aug_row,
+                    color="crimson",
+                    lw=0.7,
+                    ls="--",
                     label="augmented ivar",
                 )
-                _highlight_mask(
-                    ax_ivar, ivar_aug_row <= 0.0, label="aug. mask"
-                )
+                _highlight_mask(ax_ivar, ivar_aug_row <= 0.0, label="aug. mask")
             else:
                 _highlight_mask(ax_ivar, mask_src, label="source mask")
             if blue_cut_aug is not None:
                 ax_ivar.axvline(
-                    blue_cut_aug, color="navy", lw=1.5, ls=":", alpha=0.7,
+                    blue_cut_aug,
+                    color="navy",
+                    lw=1.5,
+                    ls=":",
+                    alpha=0.7,
                 )
             ax_ivar.set_xlim(lbg_ingestor.l_min, lbg_ingestor.l_max)
             ax_ivar.set_yscale("log")
