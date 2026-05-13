@@ -1,4 +1,4 @@
-.PHONY: install format
+.PHONY: install format format-check
 
 ENV_NAME = lbg-env
 ENV_FILE = environment.yaml
@@ -31,3 +31,6 @@ install:
 # format
 format:
 	black $(DIRECTORY)
+
+format-check:
+	black --check $(DIRECTORY)

@@ -30,12 +30,12 @@ desi-lbg-train = "scripts.train:main"
 
 [project.optional-dependencies]
 dev = [
-    "pytest",
     "black",
     "flake8",
 ]
+
 [tool.black]
-line-length = 88
+line-length = 120
 target-version = ["py38"]
 include = '\.pyi?$'
 exclude = '''
@@ -44,6 +44,8 @@ exclude = '''
   | \.venv
   | build
   | dist
+    | legacy
+    | rr
 )/
 '''
 
