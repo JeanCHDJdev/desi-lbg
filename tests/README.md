@@ -1,7 +1,7 @@
 # Tests
 --------
 
-This directory contains the lightweight pytest coverage for `desi-lbg`.
+This directory contains the lightweight unittest coverage for `desi-lbg`.
 
 These tests are intentionally fast smoke tests. They exercise the main training entrypoints and the ivar augmentation backend without requiring a full DESI training setup or long model runs.
 
@@ -39,9 +39,9 @@ The test verifies:
 - the returned ivar stays aligned with the input ivar
 - the augmented spectrum is finite and differs from the original one
 
-### `conftest.py`
+### `support.py`
 
-Provides the shared fixtures and stubs used by the smoke tests.
+Provides the shared helpers and stubs used by the smoke tests.
 
 In particular:
 
@@ -66,21 +66,21 @@ From the repository root:
 
 ```bash
 conda activate lbg-down
-python -m pytest tests -q
+python -m unittest discover -s tests -t .
 ```
 
 On NERSC, if the shell environment is shadowing the intended conda environment, use the environment Python directly:
 
 ```bash
-/global/cfs/projectdirs/desi/users/jchdj/conda/envs/lbg-down/bin/python -m pytest tests -q
+/global/cfs/projectdirs/desi/users/jchdj/conda/envs/lbg-down/bin/python -m unittest discover -s tests -t .
 ```
 
 Run individual files if you only want one slice:
 
 ```bash
-python -m pytest tests/test_train_zlbg.py -q
-python -m pytest tests/test_train_lbgnet.py -q
-python -m pytest tests/test_augmentation_ivar.py -q
+python -m unittest tests.test_train_zlbg -q
+python -m unittest tests.test_train_lbgnet -q
+python -m unittest tests.test_augmentation_ivar -q
 ```
 
 ## CI
@@ -88,7 +88,7 @@ python -m pytest tests/test_augmentation_ivar.py -q
 GitHub Actions runs the same suite from `.github/workflows/tests.yml` with:
 
 ```bash
-pytest tests -q
+python -m unittest discover -s tests -t .
 ```
 
 The workflow installs a small test dependency set in a `lbg-down` conda environment and uses `MPLBACKEND=Agg` for headless plotting.

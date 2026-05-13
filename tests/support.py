@@ -1,21 +1,35 @@
 from __future__ import annotations
 
 import importlib.util
+import shutil
 import sys
 import tempfile
 import types
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
-import pytest
 import yaml
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TRAIN_PATH = REPO_ROOT / "scripts" / "train.py"
 OUT_ROOT = REPO_ROOT / "out"
+INGESTOR_PATH = REPO_ROOT / "zlbg" / "ingestor.py"
+CONSTANTS_PATH = REPO_ROOT / "zlbg" / "constants.py"
+
+
+def make_out_dir(prefix: str) -> Path:
+    """Create an isolated temporary output directory for a test."""
+    OUT_ROOT.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix=f"{prefix}-", dir=OUT_ROOT))
+
+
+def cleanup_out_dir(path: Path) -> None:
+    """Remove a test output directory if it still exists."""
+    shutil.rmtree(path, ignore_errors=True)
 
 
 def _make_split_frame(size: int, start_tid: int) -> pd.DataFrame:
@@ -29,11 +43,20 @@ def _make_split_frame(size: int, start_tid: int) -> pd.DataFrame:
     )
 
 
-def _install_train_stubs(
-    monkeypatch: pytest.MonkeyPatch,
+def _load_module(module_name: str, module_path: Path) -> Any:
+    """Load a module from a file path under a temporary module name."""
+    sys.modules.pop(module_name, None)
+    spec = importlib.util.spec_from_file_location(module_name, module_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _build_train_stub_modules(
     out_dir: Path,
-) -> tuple[dict[str, Any], Path]:
-    """Stub heavy training dependencies before importing ``scripts/train.py``."""
+) -> tuple[dict[str, Any], Path, dict[str, Any]]:
+    """Build stub modules used to import ``scripts/train.py`` cheaply."""
     state: dict[str, Any] = {
         "contrastive_train_calls": [],
         "quasarnet_fit_calls": [],
@@ -54,10 +77,10 @@ def _install_train_stubs(
     class DummyEncoder:
         def __init__(
             self,
-            input_shape=None,
-            reg_conv=None,
-            proj_dim=None,
-            verbosity=None,
+            input_shape: tuple[int, ...] | None = None,
+            reg_conv: float | None = None,
+            proj_dim: int | None = None,
+            verbosity: bool | None = None,
         ) -> None:
             self.input_shape = input_shape
             self.reg_conv = reg_conv
@@ -68,10 +91,10 @@ def _install_train_stubs(
         def __init__(
             self,
             model: DummyEncoder,
-            ingestor,
+            ingestor: Any,
             temperature: float,
             seed: int,
-            logger=None,
+            logger: Any = None,
         ) -> None:
             self.model = model
             self.ingestor = ingestor
@@ -79,7 +102,7 @@ def _install_train_stubs(
             self.seed = seed
             self.logger = logger
 
-        def train(self, **kwargs):
+        def train(self, **kwargs: Any) -> dict[str, list[float]]:
             state["contrastive_train_calls"].append(kwargs)
             return {
                 "train_loss": [1.0, 0.8],
@@ -87,38 +110,38 @@ def _install_train_stubs(
             }
 
     class DummyAdam:
-        def __init__(self, *args, **kwargs) -> None:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
             self.args = args
             self.kwargs = kwargs
 
     class DummyModelCheckpoint:
-        def __init__(self, filepath: str, **kwargs) -> None:
+        def __init__(self, filepath: str, **kwargs: Any) -> None:
             self.filepath = filepath
             self.kwargs = kwargs
 
     class DummyEarlyStopping:
-        def __init__(self, **kwargs) -> None:
+        def __init__(self, **kwargs: Any) -> None:
             self.kwargs = kwargs
 
     class DummyQuasarNET:
-        def __init__(self, input_shape, nlines: int, boxes: int) -> None:
+        def __init__(self, input_shape: Any, nlines: int, boxes: int) -> None:
             self.input_shape = input_shape
             self.nlines = nlines
             self.boxes = boxes
             self.compile_kwargs: dict[str, Any] = {}
 
-        def compile(self, **kwargs) -> None:
+        def compile(self, **kwargs: Any) -> None:
             self.compile_kwargs = kwargs
 
         def fit(
             self,
-            x,
-            y,
+            x: Any,
+            y: Any,
             epochs: int,
             batch_size: int,
-            sample_weight,
-            validation_data,
-            callbacks,
+            sample_weight: Any,
+            validation_data: Any,
+            callbacks: list[Any],
             verbose: int,
         ) -> DummyHistory:
             state["quasarnet_fit_calls"].append(
@@ -137,12 +160,19 @@ def _install_train_stubs(
             history = {"loss": [1.3, 1.1], "val_loss": [1.4, 1.0]}
             return DummyHistory(history)
 
-    def save_model(model, path: str | Path, overwrite: bool = True, **kwargs) -> None:
+    def save_model(
+        model: Any,
+        path: str | Path,
+        overwrite: bool = True,
+        **kwargs: Any,
+    ) -> None:
+        del model, overwrite, kwargs
         output_path = ensure_parent(path)
         output_path.write_text("saved-model", encoding="utf-8")
         state["save_model_calls"].append(str(output_path))
 
-    def load_model(path: str | Path, safe_mode: bool = False):
+    def load_model(path: str | Path, safe_mode: bool = False) -> DummyEncoder:
+        del path, safe_mode
         return DummyEncoder()
 
     tf_module = types.ModuleType("tensorflow")
@@ -166,7 +196,10 @@ def _install_train_stubs(
     quasarnet_io = types.ModuleType("quasarnet.io_lbg")
     quasarnet_models = types.ModuleType("quasarnet.models")
 
-    def objective(z, y, lines, nboxes):
+    def objective(
+        z: np.ndarray, y: np.ndarray, lines: list[str], nboxes: int
+    ) -> tuple[list[np.ndarray], list[np.ndarray]]:
+        del y
         n_samples = len(z)
         targets = [np.zeros((n_samples, nboxes), dtype=float) for _ in lines]
         weights = [np.ones(n_samples, dtype=float) for _ in lines]
@@ -223,11 +256,17 @@ def _install_train_stubs(
             self.spectra_types = ["LBG", "LAE", "LBGEA", "QSO", "ELG"]
 
     def create_ingestor_from_config(config: dict[str, Any]) -> DummyIngestor:
+        del config
         return DummyIngestor()
 
-    def build_split_arrays(split_frames, ingestor, contract_labels: bool):
-        arrays = {}
-        for split_name, frame in split_frames.items():
+    def build_split_arrays(
+        split_frames_arg: dict[str, pd.DataFrame],
+        ingestor: Any,
+        contract_labels: bool,
+    ) -> dict[str, tuple[np.ndarray, ...]]:
+        del ingestor, contract_labels
+        arrays: dict[str, tuple[np.ndarray, ...]] = {}
+        for split_name, frame in split_frames_arg.items():
             n_rows = len(frame)
             x = np.arange(n_rows * 8, dtype=float).reshape(n_rows, 8)
             y = np.zeros((n_rows, 5), dtype=float)
@@ -245,39 +284,44 @@ def _install_train_stubs(
             )
         return arrays
 
-    def get_model_input_array(model, x):
+    def get_model_input_array(model: Any, x: np.ndarray) -> np.ndarray:
+        del model
         return x
 
-    def build_contrastive_training_config(base_config, shared_train_config):
-        return {
-            "train": base_config["zlbg"],
-        }
+    def build_contrastive_training_config(
+        base_config_arg: dict[str, Any],
+        shared_train_config: dict[str, Any],
+    ) -> dict[str, Any]:
+        del shared_train_config
+        return {"train": base_config_arg["zlbg"]}
 
-    def train_knn_regressors(**kwargs):
+    def train_knn_regressors(**kwargs: Any) -> None:
         state["knn_calls"].append(kwargs)
         Path(kwargs["run_dir"]).mkdir(parents=True, exist_ok=True)
 
-    def train_embedding_classifier(**kwargs):
+    def train_embedding_classifier(**kwargs: Any) -> None:
         state["classifier_calls"].append(kwargs)
         Path(kwargs["run_dir"]).mkdir(parents=True, exist_ok=True)
 
     def build_data_info(
-        data_dir,
-        data_number,
-        split_frames,
-        shared_train_config,
-        split_metadata,
-    ):
+        data_dir_arg: Path,
+        data_number: int | None,
+        split_frames_arg: dict[str, pd.DataFrame],
+        shared_train_config: dict[str, Any],
+        split_metadata: dict[str, Any],
+    ) -> dict[str, Any]:
+        del shared_train_config, split_metadata
         return {
-            "data_dir": str(data_dir),
+            "data_dir": str(data_dir_arg),
             "data_number": data_number,
-            "splits": list(split_frames),
+            "splits": list(split_frames_arg),
         }
 
-    def maybe_contract_ingestor(ingestor, contract_labels: bool):
-        return None
+    def maybe_contract_ingestor(ingestor: Any, contract_labels: bool) -> None:
+        del ingestor, contract_labels
 
-    def get_experiment_paths(model_index: int, data_number: int | None = None):
+    def get_experiment_paths(model_index: int, data_number: int | None = None) -> dict[str, Path]:
+        del model_index, data_number
         return {
             "data_dir": data_dir,
             "model_root": model_root,
@@ -285,13 +329,23 @@ def _install_train_stubs(
             "lbgnet_root": model_root / "lbgnet",
         }
 
-    def load_source_artifacts(data_number: int | None = None):
+    def load_source_artifacts(
+        data_number: int | None = None,
+    ) -> tuple[Path, dict[str, Any], dict[str, np.ndarray]]:
+        del data_number
         return data_dir, base_config, {"base": np.array([1, 2, 3])}
 
-    def load_saved_split_frames(_data_dir: Path):
+    def load_saved_split_frames(_data_dir: Path) -> dict[str, pd.DataFrame]:
         return split_frames
 
-    def make_trainset_qnet(train_config, df_train, df_val, df_test, ingestor):
+    def make_trainset_qnet(
+        train_config: dict[str, Any],
+        df_train: pd.DataFrame,
+        df_val: pd.DataFrame,
+        df_test: pd.DataFrame,
+        ingestor: Any,
+    ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, dict[str, int]]:
+        del train_config, ingestor
         metadata = {
             "n_train_final": len(df_train),
             "n_val_final": len(df_val),
@@ -299,22 +353,32 @@ def _install_train_stubs(
         }
         return df_train.copy(), df_val.copy(), df_test.copy(), metadata
 
-    def save_yaml(payload: dict[str, Any], output_path: Path):
+    def save_yaml(payload: dict[str, Any], output_path: Path) -> None:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         with open(output_path, "w", encoding="utf-8") as handle:
             yaml.safe_dump(payload, handle, sort_keys=False)
 
-    def build_ids_description(base_ids_description, split_frames):
+    def build_ids_description(
+        base_ids_description: dict[str, np.ndarray],
+        split_frames_arg: dict[str, pd.DataFrame],
+    ) -> dict[str, int]:
+        del base_ids_description
         return {
-            "n_train": len(split_frames["train"]),
-            "n_val": len(split_frames["val"]),
+            "n_train": len(split_frames_arg["train"]),
+            "n_val": len(split_frames_arg["val"]),
         }
 
-    def save_ids_description(payload: dict[str, Any], output_path: Path):
+    def save_ids_description(payload: dict[str, Any], output_path: Path) -> None:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         np.savez(output_path, **payload)
 
-    def plot_training_summary(split_frames, losses, run_name: str, save_path: Path):
+    def plot_training_summary(
+        split_frames: dict[str, pd.DataFrame],
+        losses: dict[str, list[float]],
+        run_name: str,
+        save_path: Path,
+    ) -> None:
+        del split_frames, losses, run_name
         ensure_parent(save_path).touch()
 
     zchar_module.plot_training_summary = plot_training_summary
@@ -367,41 +431,91 @@ def _install_train_stubs(
     }
     zconst_module.ZLBG_TRAIN_STAGES = ("encoder", "knn", "classifier")
 
-    monkeypatch.setitem(sys.modules, "tensorflow", tf_module)
-    monkeypatch.setitem(sys.modules, "quasarnet", quasarnet_pkg)
-    monkeypatch.setitem(sys.modules, "quasarnet.io_lbg", quasarnet_io)
-    monkeypatch.setitem(sys.modules, "quasarnet.models", quasarnet_models)
-    monkeypatch.setitem(sys.modules, "zlbg", zlbg_pkg)
-    monkeypatch.setitem(sys.modules, "zlbg.characteristics", zchar_module)
-    monkeypatch.setitem(sys.modules, "zlbg.contrastive", zcon_module)
-    monkeypatch.setitem(sys.modules, "zlbg.files", zfile_module)
-    monkeypatch.setitem(sys.modules, "zlbg.ingestor", zing_module)
-    monkeypatch.setitem(sys.modules, "zlbg.training", ztrain_module)
-    monkeypatch.setitem(sys.modules, "zlbg.constants", zconst_module)
-
-    return state, model_root
-
-
-@pytest.fixture
-def out_dir(request: pytest.FixtureRequest) -> Path:
-    """Create a per-test artifact directory under the top-level ``out/`` root."""
-    OUT_ROOT.mkdir(parents=True, exist_ok=True)
-    return Path(
-        tempfile.mkdtemp(prefix=f"{request.node.name}-", dir=OUT_ROOT)
-    )
+    module_overrides = {
+        "tensorflow": tf_module,
+        "quasarnet": quasarnet_pkg,
+        "quasarnet.io_lbg": quasarnet_io,
+        "quasarnet.models": quasarnet_models,
+        "zlbg": zlbg_pkg,
+        "zlbg.characteristics": zchar_module,
+        "zlbg.contrastive": zcon_module,
+        "zlbg.files": zfile_module,
+        "zlbg.ingestor": zing_module,
+        "zlbg.training": ztrain_module,
+        "zlbg.constants": zconst_module,
+    }
+    return state, model_root, module_overrides
 
 
-@pytest.fixture
-def train_bundle(
-    monkeypatch: pytest.MonkeyPatch,
-    out_dir: Path,
-) -> tuple[Any, dict[str, Any], Path]:
-    """Return the stubbed training module, captured state, and model root."""
-    state, model_root = _install_train_stubs(monkeypatch, out_dir)
-    module_name = "desi_lbg_test_train"
-    sys.modules.pop(module_name, None)
-    spec = importlib.util.spec_from_file_location(module_name, TRAIN_PATH)
-    module = importlib.util.module_from_spec(spec)
-    assert spec is not None and spec.loader is not None
-    spec.loader.exec_module(module)
+def load_stubbed_train_bundle(out_dir: Path) -> tuple[Any, dict[str, Any], Path]:
+    """Load ``scripts/train.py`` with stubbed heavy dependencies."""
+    state, model_root, module_overrides = _build_train_stub_modules(out_dir)
+    with patch.dict(sys.modules, module_overrides):
+        module = _load_module("desi_lbg_test_train", TRAIN_PATH)
     return module, state, model_root
+
+
+def load_stubbed_ingestor_module(out_dir: Path) -> Any:
+    """Load ``zlbg.ingestor`` with lightweight dependency stubs."""
+    tf_module = types.ModuleType("tensorflow")
+    fitsio_module = types.ModuleType("fitsio")
+
+    astropy_pkg = types.ModuleType("astropy")
+    astropy_io = types.ModuleType("astropy.io")
+    astropy_fits = types.ModuleType("astropy.io.fits")
+    astropy_table = types.ModuleType("astropy.table")
+    astropy_table.Table = object
+    astropy_stats = types.ModuleType("astropy.stats")
+    astropy_stats.sigma_clip = lambda arr, *args, **kwargs: arr
+
+    scipy_pkg = types.ModuleType("scipy")
+    scipy_interpolate = types.ModuleType("scipy.interpolate")
+
+    def interp1d(
+        x: np.ndarray,
+        y: np.ndarray,
+        bounds_error: bool = False,
+        fill_value: float | tuple[float, float] = -1,
+    ):
+        del bounds_error
+        x_arr = np.asarray(x, dtype=float)
+        y_arr = np.asarray(y, dtype=float)
+        if np.isscalar(fill_value):
+            left = right = float(fill_value)
+        else:
+            left, right = fill_value
+
+        def _call(x_new: np.ndarray) -> np.ndarray:
+            return np.interp(
+                np.asarray(x_new, dtype=float),
+                x_arr,
+                y_arr,
+                left=left,
+                right=right,
+            )
+
+        return _call
+
+    scipy_interpolate.interp1d = interp1d
+
+    zlbg_pkg = types.ModuleType("zlbg")
+    zfile_module = types.ModuleType("zlbg.files")
+    zfile_module.get_datasets_dir = lambda: out_dir / "datasets"
+
+    constants_module = _load_module("desi_lbg_test_constants", CONSTANTS_PATH)
+    module_overrides = {
+        "tensorflow": tf_module,
+        "fitsio": fitsio_module,
+        "astropy": astropy_pkg,
+        "astropy.io": astropy_io,
+        "astropy.io.fits": astropy_fits,
+        "astropy.table": astropy_table,
+        "astropy.stats": astropy_stats,
+        "scipy": scipy_pkg,
+        "scipy.interpolate": scipy_interpolate,
+        "zlbg": zlbg_pkg,
+        "zlbg.files": zfile_module,
+        "zlbg.constants": constants_module,
+    }
+    with patch.dict(sys.modules, module_overrides):
+        return _load_module("desi_lbg_test_ingestor", INGESTOR_PATH)
