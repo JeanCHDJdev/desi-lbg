@@ -23,6 +23,7 @@ dependencies = [
     "scikit-learn",
     "joblib",
     "pyyaml",
+    "coruscant>=0.1.0",
 ]
 
 [project.scripts]
