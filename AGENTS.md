@@ -1,7 +1,3 @@
-# Project Context
-
-Use the top level AGENTS.md (one directory above) for global instructions. The following md context file is for the desi-lbg context.
-
 ## Objective
 
 We are trying to build a new pipeline based on weighted supervised contrastive learning and compare to the performance of our previous network, lbgnet. The baseline training set is built in nb/1_training_set.ipynb. The test set is built in nb/2_test_set.ipynb
@@ -18,3 +14,4 @@ We are trying to build a new pipeline based on weighted supervised contrastive l
 ## instructions
 
 Finish your replies by asking questions and directions to the user.
+I'd rather have loud errors that "safe_" methods, unless strictly necessary.

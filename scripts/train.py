@@ -663,6 +663,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     if args.data_number is not None:
         root_logger.info("Using data split: data/data_%d", args.data_number)
+        if args.data_number != args.model_index:
+            root_logger.warning(
+                "data-number (%d) differs from model-index (%d); reading inputs from "
+                "data/data_%d but writing outputs under models/model_%d.",
+                args.data_number,
+                args.model_index,
+                args.data_number,
+                args.model_index,
+            )
     else:
         root_logger.info("Using fiducial data split: data/data_fiducial")
 

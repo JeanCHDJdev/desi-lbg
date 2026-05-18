@@ -24,8 +24,8 @@ jobs:
       - name: Install test dependencies
         shell: bash -el {0}
         run: |
+          conda install -y pip numpy pandas matplotlib pyyaml
           python -m pip install --upgrade pip
-          python -m pip install numpy pandas matplotlib pyyaml
 
       - name: Run unit tests
         shell: bash -el {0}
