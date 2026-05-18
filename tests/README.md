@@ -43,18 +43,12 @@ The test verifies:
 
 Provides the shared helpers and stubs used by the smoke tests.
 
-In particular:
-
-- heavy training dependencies are replaced with small in-memory test doubles
-- temporary outputs are written under the repository-level `out/` directory
-- each test gets its own isolated temporary output directory
-
 ## Running the tests
 
 From the repository root:
 
 ```bash
-conda activate lbg-down
+conda activate lbg
 python -m unittest discover -s tests -t .
 ```
 Or to run individual tests
@@ -73,4 +67,4 @@ GitHub Actions runs the same suite from `.github/workflows/tests.yml` with:
 python -m unittest discover -s tests -t .
 ```
 
-The workflow installs a small test dependency set in a `lbg-down` conda environment and uses `MPLBACKEND=Agg`.
+The workflow installs a small test dependency set in a `lbg` conda environment and uses `MPLBACKEND=Agg`.
