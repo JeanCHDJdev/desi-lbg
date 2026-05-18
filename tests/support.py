@@ -7,6 +7,7 @@ import tempfile
 import types
 from pathlib import Path
 from typing import Any
+from unittest import TestCase
 from unittest.mock import patch
 
 import numpy as np
@@ -30,6 +31,28 @@ def make_out_dir(prefix: str) -> Path:
 def cleanup_out_dir(path: Path) -> None:
     """Remove a test output directory if it still exists."""
     shutil.rmtree(path, ignore_errors=True)
+
+
+def build_toy_run_configs(random_state: int = 123) -> dict[str, dict[str, Any]]:
+    """Build the shared toy run configuration used by smoke tests."""
+    return {
+        "toy": {
+            "no_aug_train": False,
+            "no_aug_val": False,
+            "no_aug_test": True,
+            "mimic_vi_densities": False,
+            "mimic_vi_use_unique_tids": False,
+            "merge_val_with_train": False,
+            "random_state": random_state,
+        }
+    }
+
+
+def prepare_train_smoke_case(test_case: TestCase) -> tuple[Any, dict[str, Any], Path]:
+    """Create an isolated train.py test bundle and register cleanup."""
+    out_dir = make_out_dir(test_case._testMethodName)
+    test_case.addCleanup(cleanup_out_dir, out_dir)
+    return load_stubbed_train_bundle(out_dir)
 
 
 def _make_split_frame(size: int, start_tid: int) -> pd.DataFrame:
@@ -419,15 +442,7 @@ def _build_train_stub_modules(
         "seed": 123,
     }
     zconst_module.DEFAULT_SHARED_TRAINING_CONFIGS = {
-        "toy": {
-            "no_aug_train": False,
-            "no_aug_val": False,
-            "no_aug_test": True,
-            "mimic_vi_densities": False,
-            "mimic_vi_use_unique_tids": False,
-            "merge_val_with_train": False,
-            "random_state": 123,
-        }
+        **build_toy_run_configs(),
     }
     zconst_module.ZLBG_TRAIN_STAGES = ("encoder", "knn", "classifier")
 

@@ -3,13 +3,13 @@
 
 This directory contains the lightweight unittest coverage for `desi-lbg`.
 
-These tests are intentionally fast smoke tests. They exercise the main training entrypoints and the ivar augmentation backend without requiring a full DESI training setup or long model runs.
+These tests are intentionally fast smoke tests. They exercise the main training entrypoints and backend without requiring long model runs.
 
 ## What is covered
 
 ### `test_train_zlbg.py`
 
-Checks that `scripts/train.py::train_contrastive_runs(...)` runs end-to-end with stubbed heavy dependencies and writes the expected core artifacts for a toy zlbg run.
+Checks that `scripts/train.py::train_contrastive_runs(...)` runs end-to-end and writes the expected core artifacts for a toy zlbg run.
 
 The test verifies:
 
@@ -30,7 +30,7 @@ The test verifies:
 
 ### `test_augmentation_ivar.py`
 
-Exercises the real `zlbg.ingestor` ivar augmentation path with lightweight import stubs for heavy optional dependencies.
+Exercises `zlbg.ingestor` ivar-augmentation.
 
 The test verifies:
 
@@ -49,17 +49,6 @@ In particular:
 - temporary outputs are written under the repository-level `out/` directory
 - each test gets its own isolated temporary output directory
 
-## What these tests do not try to do
-
-These tests are not full integration tests. They do not validate scientific performance, real TensorFlow training behavior, or end-to-end DESI environment integration.
-
-Their role is to catch regressions in:
-
-- training-entrypoint wiring
-- expected artifact creation
-- callback/validation setup
-- ivar augmentation output consistency
-
 ## Running the tests
 
 From the repository root:
@@ -68,14 +57,7 @@ From the repository root:
 conda activate lbg-down
 python -m unittest discover -s tests -t .
 ```
-
-On NERSC, if the shell environment is shadowing the intended conda environment, use the environment Python directly:
-
-```bash
-/global/cfs/projectdirs/desi/users/jchdj/conda/envs/lbg-down/bin/python -m unittest discover -s tests -t .
-```
-
-Run individual files if you only want one slice:
+Or to run individual tests
 
 ```bash
 python -m unittest tests.test_train_zlbg -q
@@ -91,4 +73,4 @@ GitHub Actions runs the same suite from `.github/workflows/tests.yml` with:
 python -m unittest discover -s tests -t .
 ```
 
-The workflow installs a small test dependency set in a `lbg-down` conda environment and uses `MPLBACKEND=Agg` for headless plotting.
+The workflow installs a small test dependency set in a `lbg-down` conda environment and uses `MPLBACKEND=Agg`.
