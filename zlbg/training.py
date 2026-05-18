@@ -32,9 +32,10 @@ from zlbg.constants import (
 logger = logging.getLogger(__name__)
 
 
+# focal loss implementation (ended up not being very used)
 @tf.keras.utils.register_keras_serializable(package="zlbg")
 class SparseFocalLoss(tf.keras.losses.Loss):
-    """Sparse focal loss (Lin et al. 2017): ``-(1 - p_t)^gamma * log(p_t)``.
+    """Sparse focal loss: ``-(1 - p_t)^gamma * log(p_t)``.
 
     Targets are integer class ids (sparse), predictions are softmax probabilities.
     Compatible with Keras ``class_weight`` (multiplied on top by ``fit``).

@@ -21,6 +21,7 @@ import logging
 import multiprocessing
 import os
 import random
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -109,6 +110,26 @@ def seed_training(seed: int) -> None:
             tf_random.set_seed(seed)
 
 
+def copy_data_configs_to_model_root(data_dir: Path, model_root: Path) -> None:
+    """Copy data config YAML files into the model root directory."""
+    model_root.mkdir(parents=True, exist_ok=True)
+    for config_path in data_dir.glob("*config*.yaml"):
+        shutil.copy2(config_path, model_root / config_path.name)
+
+
+def assert_excluded_labels_absent(split_frames: dict[str, pd.DataFrame]) -> None:
+    """Assert labels excluded from learning are absent from train and validation."""
+    excluded_learning_labels = {"BAD", "UNKNOWN", "STAR"}
+    learning_splits = {"train", "val"}
+    found_labels = {
+        split_name: sorted(set(frame["gal_type"].astype(str)) & excluded_learning_labels)
+        for split_name, frame in split_frames.items()
+        if split_name in learning_splits
+    }
+    found_labels = {key: values for key, values in found_labels.items() if values}
+    assert not found_labels, f"Excluded labels found in learning splits: {found_labels}"
+
+
 def train_contrastive_runs(
     model_index: int,
     data_number: int | None,
@@ -128,6 +149,7 @@ def train_contrastive_runs(
     base_split_frames = zfile.load_saved_split_frames(data_dir)
     zlbg_root = experiment_paths["zlbg_root"]
     zlbg_root.mkdir(parents=True, exist_ok=True)
+    copy_data_configs_to_model_root(data_dir, experiment_paths["model_root"])
 
     for run_name, shared_train_config in run_configs.items():
         run_dir = zlbg_root / run_name
@@ -150,6 +172,7 @@ def train_contrastive_runs(
             ingestor=ingestor,
         )
         split_frames = {"train": df_train, "val": df_val, "test": df_test}
+        assert_excluded_labels_absent(split_frames)
         split_arrays = ztrain.build_split_arrays(
             split_frames,
             ingestor=ingestor,
@@ -331,6 +354,7 @@ def train_quasarnet_runs(
     base_split_frames = zfile.load_saved_split_frames(data_dir)
     lbgnet_root = experiment_paths["lbgnet_root"]
     lbgnet_root.mkdir(parents=True, exist_ok=True)
+    copy_data_configs_to_model_root(data_dir, experiment_paths["model_root"])
 
     qnet_cfg = base_config.get("quasarnet", {})
     nb_boxes = int(qnet_cfg.get("nb_boxes", DEFAULT_QUASARNET_CONFIG["nb_boxes"]))
@@ -373,6 +397,7 @@ def train_quasarnet_runs(
             ingestor=run_ingestor,
         )
         split_frames = {"train": df_train, "val": df_val, "test": df_test}
+        assert_excluded_labels_absent(split_frames)
         split_arrays = ztrain.build_split_arrays(
             split_frames,
             ingestor=run_ingestor,

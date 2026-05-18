@@ -979,6 +979,20 @@ class LBGIngestor:
 
         return normalized
 
+    def _resample_flux(self, all_wave, all_flux, target_wave):
+        """
+        Resample the combined flux onto the target wavelength grid using linear interpolation.
+        """
+        sort_idx = np.argsort(all_wave)
+        interp_func = interp1d(
+            all_wave[sort_idx],
+            all_flux[sort_idx],
+            kind="linear",
+            bounds_error=False,
+            fill_value=0.0,
+        )
+        return interp_func(target_wave)
+
     def augment_dataset(
         self,
         X,
@@ -1156,11 +1170,6 @@ class LBGIngestor:
 
         assert len(wl_template) == templates.shape[1], "wl_template must match templates data shape"
 
-        ## z_score both X and templates to be consistent
-        # if do_zscore:
-        #    X = self.zscore_spectra(X, sigma_clip_level=sigma_clip_level)
-        #   templates = self.zscore_spectra(templates, sigma_clip_level=sigma_clip_level)
-
         # split the dataset into contaminants and non-contaminants as only the LBG spectra will be augmented
         is_lbg = self.which_type(Y, types=["LBG", "LAE", "LBGEA"])
         tids_no_contam = tids[is_lbg]
@@ -1168,7 +1177,7 @@ class LBGIngestor:
         z_no_contam = z[is_lbg]
         Y_no_contam = Y[is_lbg]
         depth_no_contam = depth[is_lbg]
-        ## store the contaminants for later
+        # store the contaminants for later
         tids_contam = tids[~is_lbg]
         X_contam = X[~is_lbg]
         z_contam = z[~is_lbg]
@@ -1222,7 +1231,7 @@ class LBGIngestor:
                         self.rng.choice(self.template_id_to_index[spec_type])
                     ]
 
-                    new_flux = self._augment_redshift(
+                    new_flux = self._augment_redshift_legacy(
                         flux_orig=X_no_contam[i, :],
                         wave_orig=self.wave,
                         spec_template=spec_template,
@@ -1240,17 +1249,16 @@ class LBGIngestor:
 
                     X_lbg_aug[spec_index, :] = new_flux
 
-        ### now formulate the datasets back to include the contaminants as well
+        # now formulate the datasets back to include the contaminants as well
         X_final = np.vstack((X_lbg_aug, X_contam))
         z_final = np.concatenate((z_lbg_aug, z_contam))
         Y_final = np.vstack((Y_lbg_aug, Y_contam))
         tids_final = np.concatenate((tids_lbg_aug, tids_contam))
         depths_final = np.concatenate((depth_lbg_aug, depth_contam))
 
-        ## recreate is_augmented to include the contaminants (non-augmented)
+        # recreate is_augmented to include the contaminants (non-augmented)
         is_augmented_final = np.concatenate((is_augmented, np.zeros(len(tids_contam), dtype=bool)))
 
-        # shuffle data if requested
         if shuffle:
             shuffler = self.rng.permutation(len(tids_final))
 
@@ -1266,21 +1274,7 @@ class LBGIngestor:
 
         return X_final, Y_final, z_final, tids_final, is_augmented_final, depths_final
 
-    def _resample_flux(self, all_wave, all_flux, target_wave):
-        """
-        Resample the combined flux onto the target wavelength grid using linear interpolation.
-        """
-        sort_idx = np.argsort(all_wave)
-        interp_func = interp1d(
-            all_wave[sort_idx],
-            all_flux[sort_idx],
-            kind="linear",
-            bounds_error=False,
-            fill_value=0.0,
-        )
-        return interp_func(target_wave)
-
-    def _augment_redshift(
+    def _augment_redshift_legacy(
         self,
         flux_orig,
         wave_orig,
