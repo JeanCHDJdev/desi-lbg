@@ -107,11 +107,6 @@ def get_run_dir(model_index: int, run_name: str, backend: str = "zlbg") -> Path:
     return model_root / backend / run_name
 
 
-# ---------------------------------------------------------------------------
-# Artifact loaders
-# ---------------------------------------------------------------------------
-
-
 def load_training_losses(model_index: int, run_name: str) -> dict[str, np.ndarray]:
     """Load contrastive training losses from ``training/training_losses.npz``.
 
@@ -356,7 +351,6 @@ def compute_zlbg_metric(
     elif score_mode == "max_minus_max":
         good = np.max(probabilities[:, good_indices], axis=1)
         raw_margin = good - bad_max
-        # For normalized class probabilities, the margin lies in [-1, 1].
         score = 0.5 * (raw_margin + 1.0)
     elif score_mode == "grouped_fraction":
         good = np.sum(probabilities[:, good_indices], axis=1)
@@ -371,7 +365,6 @@ def compute_zlbg_metric(
     elif score_mode == "sum_minus_max":
         good = np.sum(probabilities[:, good_indices], axis=1)
         raw_margin = good - bad_max
-        # For normalized class probabilities, the margin lies in [-1, 1].
         score = 0.5 * (raw_margin + 1.0)
     elif score_mode == "logsumexp_margin":
         good = np.logaddexp.reduce(probabilities[:, good_indices], axis=1)
@@ -471,10 +464,6 @@ def evaluate_zlbg_run(
     if resolved_labels is None:
         raise ValueError("class_labels must be provided when classifier_config.yaml has no class_labels.")
 
-    # Downstream heads (kNN regressor, MLP classifier) are trained on the
-    # *representation* (pre-projection); the encoder's main output is the
-    # 64-d L2-normalized projection used only by the SupCon loss. Use the
-    # representation here too -- mismatched feature dim raises in sklearn.
     from zlbg.training import embed_spectra
 
     embeddings = embed_spectra(encoder, np.asarray(X_test), which="repr")
@@ -550,11 +539,6 @@ def _resolve_metric_definition(metric_name: str) -> MetricDefinition:
         available = ", ".join(sorted(METRIC_DEFINITIONS))
         raise ValueError(f"Unknown metric '{metric_name}'. Available metrics: {available}.")
     return METRIC_DEFINITIONS[key]
-
-
-# ---------------------------------------------------------------------------
-# Figure functions
-# ---------------------------------------------------------------------------
 
 
 def plot_training_losses(
@@ -709,7 +693,6 @@ def plot_contrastive_diagnostics(
             ax.grid(alpha=0.3)
         ax_list[0].set_ylim(0.0, 1.05)
         ax_list[0].legend(fontsize=9)
-        # hide any unused subplot
         for ax in ax_list[len(metrics) :]:
             ax.set_visible(False)
 
@@ -994,7 +977,6 @@ def plot_purity_efficiency_curves(
         fig,
         axes,
     ):
-        # Left: threshold scan
         axes[0].plot(
             df_dz["cl_th"],
             df_dz["efficiency"],
@@ -1056,7 +1038,6 @@ def plot_purity_efficiency_curves(
         axes[0].legend(fontsize=10, loc="lower left")
         axes[0].grid(True, which="both", alpha=0.3)
 
-        # Right: efficiency-purity trade-off
         df_dz_sorted = df_dz.sort_values("efficiency")
         df_lbg_sorted = df_lbg.sort_values("efficiency")
         axes[1].plot(
@@ -1226,7 +1207,6 @@ def plot_data_composition(
                     fontsize=7,
                 )
 
-            # annotate total + unique TIDs in the legend area
             uid_str = f" / {n_unique} unique" if n_unique is not None else ""
             ax.bar([], [], color=color, alpha=0.8, label=f"  └ {n_rows} total{uid_str}")
 

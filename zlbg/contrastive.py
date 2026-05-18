@@ -14,11 +14,6 @@ from tensorflow.keras.layers import (
     Flatten,
     Conv1D,
     Lambda,
-    GlobalAveragePooling1D,
-    GlobalMaxPooling1D,
-    MaxPooling1D,
-    Dropout,
-    SpatialDropout1D,
 )
 from tensorflow.keras.models import Model
 from tensorflow.keras.initializers import glorot_uniform
@@ -128,7 +123,6 @@ class ContrastiveLearning:
         n = emb.shape[0]
         if n < 2:
             return float("nan"), float("nan")
-        # Embeddings are L2-normalized -> ||a-b||^2 = 2 - 2 a.b
         sq_dists = np.maximum(2.0 - 2.0 * (emb @ emb.T), 0.0)
         eye = np.eye(n, dtype=bool)
         pos_mask = (rel > 0) & ~eye
@@ -161,18 +155,16 @@ class ContrastiveLearning:
 
         diag_mask = tf.eye(batch_size, dtype=tf.bool)
         neg_inf = tf.fill(tf.shape(sim), tf.cast(-1e9, sim.dtype))
-        # exclude self-similarity from logits entirely
         logits = tf.where(diag_mask, neg_inf, sim)
 
         log_denom = tf.reduce_logsumexp(logits, axis=1, keepdims=True)
-        log_prob = logits - log_denom  # diagonal entries -> -inf, killed by rel
+        log_prob = logits - log_denom
 
         off_diag = 1.0 - tf.cast(diag_mask, sim.dtype)
         rel = relationships * off_diag
         rel_sum = tf.reduce_sum(rel, axis=1, keepdims=True)
         reln = rel / (rel_sum + 1e-10)
 
-        # rel is 0 on the diagonal so the -inf log_prob is masked out.
         loss_per_sample = -tf.reduce_sum(reln * log_prob, axis=1)
         valid = tf.squeeze(rel_sum > 0, axis=1)
         loss = tf.reduce_mean(tf.boolean_mask(loss_per_sample, valid))
@@ -195,7 +187,7 @@ class ContrastiveLearning:
         is_lbg = self.ingestor.which_type(labels, types=["LBG", "LBGEA", "LAE"])
         is_lbg = tf.cast(is_lbg, tf.bool)
 
-        labels = tf.reshape(labels, [-1, 1])  # [B, 1]
+        labels = tf.reshape(labels, [-1, 1])
         if weight_matrix is not None:
             anchor_labels = tf.squeeze(labels, axis=1)
             positive_labels = tf.squeeze(tf.transpose(labels), axis=0)
@@ -207,12 +199,11 @@ class ContrastiveLearning:
         if z is not None and (delta_z is not None or sigma_z is not None):
             # |z_i - z_j|
             z = tf.reshape(z, [-1, 1])
-            dz = tf.abs(z - tf.transpose(z))  # [B, B]
+            dz = tf.abs(z - tf.transpose(z))
 
-            # shape: [B, B]
             is_lbg_pair = tf.cast(is_lbg[:, None] & is_lbg[None, :], tf.float32)
             if sigma_z is None:
-                # binary mask
+                # indicator mask
                 redshift_mask = tf.cast(dz < delta_z, tf.float32)
             else:
                 # gaussian mask
@@ -250,8 +241,7 @@ class ContrastiveLearning:
         is_lbg = np.asarray(is_lbg).astype(bool)
 
         z_arr = np.asarray(z, dtype=float)
-        # Build z-bins from LBG-like rows only -- contaminants don't have a
-        # meaningful redshift in the same range and would skew quantiles.
+        # Build z-bins from LBG-like rows only
         if np.any(is_lbg):
             z_lbg = z_arr[is_lbg]
             edges = np.quantile(z_lbg, np.linspace(0.0, 1.0, n_zbins + 1))
@@ -370,7 +360,7 @@ class ContrastiveLearning:
 
         base_lr = float(learning_rate)
 
-        # hardcoded warmup
+        # hardcoded warmup. technically this is also a hyperparameter...
         WARMUP_EPOCHS = 3
         warmup_steps = WARMUP_EPOCHS * n_batches
         if verbosity:
@@ -397,7 +387,7 @@ class ContrastiveLearning:
             "val_uniformity": [],
         }
 
-        ## artificial model checkpointing for best validation loss
+        # artificial model checkpointing for best validation loss
         # to fallback on the best model after early stopping
         best_weights = None
         best_val_loss = np.inf
@@ -505,7 +495,6 @@ class ContrastiveLearning:
                         )
                         loss = self.supcon_loss(embeddings, relationships)
 
-                    # Apply warmup LR schedule before stepping.
                     if global_step < warmup_steps:
                         lr_now = base_lr * float(global_step + 1) / float(warmup_steps)
                         optimizer.learning_rate.assign(lr_now)
@@ -602,7 +591,7 @@ class ContrastiveLearning:
                             val_stats["last_batch"] if x_val is not None and "last_batch" in val_stats else None
                         ),
                     )
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     self.logger.warning("Failed to save epoch diagnostics: %s", exc)
 
         if best_weights is not None:
@@ -639,7 +628,7 @@ class ContrastiveLearning:
             ``mean_pos_weight`` (each averaged over validation batches).
         """
         n_samples = len(x_val)
-        n_batches = (n_samples + batch_size - 1) // batch_size  # ceil division
+        n_batches = (n_samples + batch_size - 1) // batch_size
 
         val_losses = []
         n_valids = []
@@ -730,10 +719,9 @@ class ContrastiveLearning:
             "last_batch": last_val_batch,
         }
 
-    ## factory method to regenerate a contrastive model based on the saved config
+    # factory method to regenerate a contrastive model based on the saved config
     @staticmethod
     def from_config(config, model):
-        # read yaml
         with open(config, "r") as f:
             config = yaml.safe_load(f)
 

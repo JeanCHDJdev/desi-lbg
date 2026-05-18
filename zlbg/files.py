@@ -231,7 +231,7 @@ def get_vi_lbg_like_contaminant_ratios(
     """
     from zlbg.ingestor import LBGIngestor
 
-    ## we can use defaults on l_min, l_max, dl since we only care about the ratios and not the spectra themselves
+    # we can use defaults on l_min, l_max, dl since we only care about the ratios and not the spectra themselves
     vi_ingestor = LBGIngestor(
         classification="VI_spectype",
     )
@@ -560,7 +560,7 @@ def make_trainset_qnet(train_config, df_train, df_val, df_test, ingestor):
 
     if train_config["merge_val_with_train"]:
         new_df_train = pd.concat([new_df_train, new_df_val], ignore_index=True)
-        new_df_val = new_df_val.iloc[0:0].copy()  # empty DataFrame with same columns as new_df_val
+        new_df_val = new_df_val.iloc[0:0].copy()  # empty df with copied columns
 
     metadata.update(
         {

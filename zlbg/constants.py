@@ -116,10 +116,10 @@ DEFAULT_KNN_CONFIG: dict[str, object] = {
 }
 
 DEFAULT_CLASSIFIER_CONFIG: dict[str, object] = {
-    "epochs": 40,
-    "batch_size": 1024,
+    "epochs": 30,
+    "batch_size": 512,
     "learning_rate": 1e-3,
-    "early_stopping_patience": 8,
+    "early_stopping_patience": 10,
     "hidden_dims": [128, 64],
     "dropout": 0.3,
     "l2": 1e-4,
@@ -134,23 +134,23 @@ DEFAULT_CLASSIFIER_CONFIG: dict[str, object] = {
 }
 
 DEFAULT_ZLBG_CONFIG: dict[str, object] = {
-    "temperature": 0.15,
+    "temperature": 0.3,
     "seed": 123,
     "reg_conv": 0.0,
     "proj_dim": 128,
     "epochs": 30,
-    "batch_size": 2048,
-    "learning_rate": 5e-4,
-    "early_stopping_patience": 8,
+    "batch_size": 512,
+    "learning_rate": 1e-3,
+    "early_stopping_patience": 10,
     "balanced_batches": True,
-    "balanced_n_zbins": 8,
+    "balanced_n_zbins": 10,
 }
 
 DEFAULT_QUASARNET_CONFIG: dict[str, object] = {
     "nb_boxes": 40,
-    "epochs": 50,
+    "epochs": 30,
     "batch_size": 64,
-    "early_stopping_patience": 6,
+    "early_stopping_patience": 10,
     "seed": 123,
 }
 

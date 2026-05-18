@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -542,7 +541,6 @@ def _plot_batch_composition(
     ax.legend(fontsize=8, loc="upper left")
     ax.grid(axis="y", alpha=0.3)
 
-    # Twin axis: redshift histogram of LBG-like rows in the train batch.
     is_lbg = np.asarray(train_batch.get("is_lbg", []), dtype=bool)
     z = np.asarray(train_batch.get("z", []), dtype=float)
     if is_lbg.size and is_lbg.any():
@@ -601,8 +599,6 @@ def plot_epoch_diagnostics(
         off = ~np.eye(n, dtype=bool)
         norms = np.linalg.norm(emb, axis=1)
         emb_n = emb / norms[:, None]
-        # Cosine similarity is mathematically in [-1, 1]; clip the float
-        # rounding overshoot so it lands cleanly inside fixed plot bins.
         sim = np.clip(emb_n @ emb_n.T, -1.0, 1.0)
         is_lbg = np.asarray(batch["is_lbg"]).astype(bool)
         lbg_pair = is_lbg[:, None] & is_lbg[None, :]
@@ -621,10 +617,7 @@ def plot_epoch_diagnostics(
     vl = _extract(val_batch) if val_batch is not None else None
 
     def _hist(ax, arr: np.ndarray, bins, **kwargs) -> None:
-        # Plot raw counts, not density, so an all-NaN or out-of-range
-        # subarray can never trigger numpy's density=True divide-by-zero.
-        # The .size guard still skips legitimately empty subarrays
-        # (e.g. no LBG-LBG pairs in this batch).
+        # size guard
         if arr.size:
             ax.hist(arr, bins=bins, **kwargs)
 
@@ -731,8 +724,6 @@ def plot_epoch_diagnostics(
     ax = axes[2]
     _plot_class_centroid_sim(ax, train_batch)
 
-    # 4th panel: per-class batch composition + redshift coverage among LBG-likes.
-    # Diagnoses balanced-sampler effectiveness and class imbalance per batch.
     ax = axes[3]
     _plot_batch_composition(ax, train_batch, val_batch)
 

@@ -3,11 +3,17 @@ diagnostics script to generate plots and metrics
 for evaluating classification performance
 """
 
+from typing import Sequence
+
 import numpy as np
 import matplotlib.pyplot as plt
 import pandas as pd
+from matplotlib.image import AxesImage
 from astropy.io import fits
 from astropy.stats import binom_conf_interval
+from sklearn.metrics import confusion_matrix
+
+from zlbg.constants import CLASS_LABEL_ALIASES
 
 
 def plot_templates(
@@ -575,6 +581,7 @@ def populate_efficiency_purity_grid(
     axes[1, 0].set_title("Redshift Performance", fontsize=15)
     axes[1, 0].legend(fontsize=12, loc="lower left")
     axes[1, 0].xaxis.set_major_locator(plt.MultipleLocator(0.1))
+
     axes[1, 0].xaxis.set_minor_locator(plt.MultipleLocator(0.02))
 
     df_lbgnet_sorted = df_lbgnet.sort_values("efficiency")
@@ -605,6 +612,147 @@ def populate_efficiency_purity_grid(
     axes[1, 1].xaxis.set_minor_locator(plt.MultipleLocator(2))
     axes[1, 1].set_ylim(70, 102)
     axes[1, 1].set_xlim(40, 102)
+
+
+def canonicalize_class_label(label: str) -> str:
+    """Map classifier labels onto a canonical uppercase representation."""
+    normalized = str(label).strip().upper()
+    return CLASS_LABEL_ALIASES.get(normalized, normalized)
+
+
+def remap_class_labels(
+    labels: Sequence[str],
+    rename_map: dict[str, str] | None = None,
+) -> np.ndarray:
+    """Canonicalize and optionally rename a sequence of class labels."""
+    remapped: list[str] = []
+    for label in labels:
+        canonical = canonicalize_class_label(label)
+        if rename_map is not None:
+            canonical = rename_map.get(canonical, canonical)
+        remapped.append(canonical)
+    return np.asarray(remapped, dtype=object)
+
+
+def build_classification_matrix(
+    y_true: Sequence[str],
+    y_pred: Sequence[str],
+    labels: Sequence[str],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return count and row-normalized confusion matrices for ordered labels."""
+    ordered_labels = [canonicalize_class_label(label) for label in labels]
+    true_labels = remap_class_labels(y_true)
+    pred_labels = remap_class_labels(y_pred)
+
+    counts = confusion_matrix(true_labels, pred_labels, labels=ordered_labels)
+    row_totals = counts.sum(axis=1, keepdims=True)
+    fractions = np.divide(
+        counts,
+        row_totals,
+        out=np.zeros_like(counts, dtype=float),
+        where=row_totals > 0,
+    )
+    return counts, fractions
+
+
+def classification_matrix_text_color(
+    value: float,
+    image: AxesImage,
+    luminance_threshold: float = 0.55,
+) -> str:
+    """Choose a readable annotation colour from the rendered colormap value."""
+    red, green, blue, _ = image.cmap(image.norm(value))
+    luminance = 0.299 * red + 0.587 * green + 0.114 * blue
+    return "black" if luminance > luminance_threshold else "white"
+
+
+def plot_classification_matrix(
+    ax: plt.Axes,
+    y_true: Sequence[str],
+    y_pred: Sequence[str],
+    labels: Sequence[str],
+    cmap: str | object,
+    display_labels: Sequence[str] | None = None,
+    xlabel: str | None = "Predicted class",
+    ylabel: str | None = "True class",
+    add_colorbar: bool = True,
+    annotation_fontsize: float = 20,
+    label_fontsize: float = 16,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Plot an annotated, row-normalized classification matrix.
+
+    Parameters
+    ----------
+    ax : plt.Axes
+        Target axes.
+    y_true : Sequence[str]
+        Ground-truth labels.
+    y_pred : Sequence[str]
+        Predicted labels.
+    labels : Sequence[str]
+        Ordered internal labels to include.
+    cmap : str | object
+        Matplotlib-compatible colormap.
+    display_labels : Sequence[str] | None, optional
+        Optional tick labels shown on the axes.
+    xlabel : str | None, optional
+        X-axis label. If None or empty, no label is drawn.
+    ylabel : str | None, optional
+        Y-axis label. If None or empty, no label is drawn.
+    add_colorbar : bool, optional
+        Whether to add a colorbar anchored to *ax*.
+    annotation_fontsize : float, optional
+        Font size used for the in-cell numeric annotations.
+    label_fontsize : float, optional
+        Font size used for the axis tick labels and axis labels.
+
+    Returns
+    -------
+    tuple[np.ndarray, np.ndarray]
+        ``(counts, fractions)`` for the plotted matrix.
+    """
+    counts, fractions = build_classification_matrix(y_true=y_true, y_pred=y_pred, labels=labels)
+    shown_labels = (
+        list(display_labels) if display_labels is not None else [canonicalize_class_label(label) for label in labels]
+    )
+
+    image = ax.imshow(fractions, vmin=0.0, vmax=1.0, cmap=cmap)
+    ax.set_xticks(np.arange(len(shown_labels)), labels=shown_labels, rotation=45, ha="right")
+    ax.set_yticks(np.arange(len(shown_labels)), labels=shown_labels)
+    ax.set_xticklabels(ax.get_xticklabels(), fontsize=label_fontsize)
+    ax.set_yticklabels(ax.get_yticklabels(), fontsize=label_fontsize)
+
+    if xlabel:
+        ax.set_xlabel(xlabel, fontsize=label_fontsize)
+    else:
+        ax.set_xlabel("")
+    if ylabel:
+        ax.set_ylabel(ylabel, fontsize=label_fontsize)
+    else:
+        ax.set_ylabel("")
+
+    for row_index in range(fractions.shape[0]):
+        for col_index in range(fractions.shape[1]):
+            fraction = fractions[row_index, col_index]
+            count = counts[row_index, col_index]
+            text_color = classification_matrix_text_color(fraction, image)
+            ax.text(
+                col_index,
+                row_index,
+                f"{fraction:.2f}\n({count})",
+                ha="center",
+                va="center",
+                color=text_color,
+                fontsize=annotation_fontsize,
+            )
+
+    ax.set_xlim(-0.5, len(shown_labels) - 0.5)
+    ax.set_ylim(len(shown_labels) - 0.5, -0.5)
+
+    if add_colorbar:
+        plt.colorbar(image, ax=ax, pad=0.04, label="Fraction of true class")
+
+    return counts, fractions
 
 
 def plot_named_efficiency_purity_grid(
@@ -943,7 +1091,6 @@ def plot_aug_method_comparison(
             ax_flux = axes[flux_row, col_idx]
             ax_ivar = axes[ivar_row, col_idx]
 
-            # ---- flux panel ----
             ax_flux.plot(
                 wave,
                 X_legacy[anchor] - 10.0,
@@ -1005,10 +1152,6 @@ def plot_aug_method_comparison(
                 ncols=2,
             )
 
-            # ---- ivar panel ----
-            # The ivar of the augmented spectrum is the *observed-frame*
-            # detector envelope — it is not shifted in wavelength. Template
-            # fill noise is drawn directly from this curve.
             ax_ivar.plot(
                 wave,
                 ivar_src,
