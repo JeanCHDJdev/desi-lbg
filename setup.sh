@@ -24,6 +24,9 @@ cp -v "${repo_root}/lbgnet"/*.py "${quasarnet_pkg_dir}/"
 echo "Installing QuasarNET in editable mode"
 python -m pip install -e "${quasarnet_dir}"
 
+echo "Registering Jupyter kernel"
+env -u PYTHONPATH -u PYTHONSTARTUP -u PYTHONHOME python -m ipykernel install --user --name lbg --display-name lbg
+
 echo "Success. Enter the environment with: pixi shell"
 echo "Available project tasks: pixi task list"
-echo "To register a Jupyter kernel, run: pixi run install-kernel"
+echo "For the full repository setup flow, run: pixi run setup"

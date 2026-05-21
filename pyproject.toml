@@ -43,6 +43,7 @@ exclude = '''
 /(
     \.git
   | \.venv
+    | \.pixi
   | build
   | dist
     | legacy
@@ -85,11 +86,7 @@ desi-lbg = { path = ".", editable = true, extras = ["dev"] }
 
 [tool.pixi.tasks.setup]
 cmd = "bash setup.sh"
-description = "Clone QuasarNET if needed, copy lbgnet modules, and install it editable"
-
-[tool.pixi.tasks.install-kernel]
-cmd = "env -u PYTHONPATH -u PYTHONSTARTUP -u PYTHONHOME python -m ipykernel install --user --name lbg --display-name lbg"
-description = "Register the lbg Jupyter kernel"
+description = "Clone QuasarNET if needed, copy lbgnet modules over to QuasarNET to obtain lbgNET, and register the lbg Jupyter kernel. Installs environment."
 
 [tool.pixi.tasks.format]
 cmd = "black ."

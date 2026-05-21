@@ -19,17 +19,16 @@ pixi run setup
 pixi shell
 ```
 
-`pixi install` syncs the base environment and editable `desi-lbg` install. `pixi run setup` clones `../QuasarNET` if needed, copies `lbgnet/*.py` into `QuasarNET/py/quasarnet/`, and installs QuasarNET in editable mode. Run `pixi task list` to see the repository-managed task surface.
+`pixi install` syncs the base environment and editable `desi-lbg` install. `pixi run setup` then runs the repository setup flow: it clones `../QuasarNET` if needed, copies `lbgnet/*.py` into `QuasarNET/py/quasarnet/`, installs QuasarNET in editable mode, and registers the `lbg` Jupyter kernel. Run `pixi task list` to see the repository-managed task surface.
 
 Common commands:
 
 ```bash
 pixi task list
 pixi run setup
-pixi run install-kernel
+pixi install
 pixi run format
 pixi run format-check
+pixi shell
 pixi clean && pixi run setup
 ```
-
-The editable `desi-lbg` install already pulls in `coruscant`, so there is no separate coruscant installation step.
