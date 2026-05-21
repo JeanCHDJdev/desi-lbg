@@ -4,7 +4,7 @@
 This guide explains how to launch the desi-lbg training pipeline from the
 command line. It assumes the software is already installed, including:
 
-- the `lbg` conda environment (or another compatible environment)
+- a synced `pixi` environment for this repository (or another compatible environment)
 - `desi-lbg` installed in that environment
 - `QuasarNET` installed in that environment
 
@@ -17,7 +17,7 @@ From the repository root:
 
 ```bash
 cd /path/to/your/repository/desi-lbg/
-conda activate lbg
+pixi shell
 ```
 
 All examples below assume you run the command from the repository root, `desi-lbg/`

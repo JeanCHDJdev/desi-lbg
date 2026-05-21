@@ -9,46 +9,27 @@ Constrastive learning for DESI LBG redshifts.
 ### Installation
 ------------
 
-The recommended setup path matches the repository `make install` target exactly.
+Local development uses `pixi`, with `pyproject.toml` as the project manifest.
 
 ```bash
 git clone https://github.com/JeanCHDJdev/desi-lbg.git
 cd desi-lbg
-make install
-conda activate lbg
+pixi install
+pixi run setup
+pixi shell
 ```
 
-`make install` will:
-- remove an existing `lbg` conda environment if it already exists;
-- create `lbg` from `environment.yaml`;
-- install `desi-lbg` in editable mode with the `[dev]` extras;
-- clone `../QuasarNET` if needed, copy `lbgnet/*.py` into `QuasarNET/py/quasarnet/`, and install QuasarNET in editable mode.
+`pixi install` syncs the base environment and editable `desi-lbg` install. `pixi run setup` clones `../QuasarNET` if needed, copies `lbgnet/*.py` into `QuasarNET/py/quasarnet/`, and installs QuasarNET in editable mode. Run `pixi task list` to see the repository-managed task surface.
 
-Notebook kernel registration is intentionally separate because it is a user-level action. If you want a Jupyter kernel for this environment, run:
+Common commands:
 
 ```bash
-make install-kernel
+pixi task list
+pixi run setup
+pixi run install-kernel
+pixi run format
+pixi run format-check
+pixi clean && pixi run setup
 ```
 
 The editable `desi-lbg` install already pulls in `coruscant`, so there is no separate coruscant installation step.
-
-If you want to run the same setup manually instead of using `make install`, use the equivalent commands below:
-
-```bash
-git clone https://github.com/JeanCHDJdev/desi-lbg.git
-cd desi-lbg
-conda env create -n lbg -f environment.yaml
-conda activate lbg
-python -m pip install -e .[dev]
-cd ..
-if [ ! -d QuasarNET ]; then git clone https://github.com/ngbusca/QuasarNET.git; fi
-cd desi-lbg
-cp lbgnet/*.py ../QuasarNET/py/quasarnet/
-python -m pip install -e ../QuasarNET
-```
-
-For notebook use, register the environment as a kernel after activation:
-
-```bash
-make install-kernel
-```

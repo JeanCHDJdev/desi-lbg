@@ -11,7 +11,7 @@ authors = [
 ]
 
 readme = "README.md"
-requires-python = ">=3.8"
+requires-python = ">=3.10"
 dependencies = [
     "matplotlib",
     "numpy",
@@ -37,7 +37,7 @@ dev = [
 
 [tool.black]
 line-length = 120
-target-version = ["py38"]
+target-version = ["py310"]
 include = '\.pyi?$'
 exclude = '''
 /(
@@ -53,3 +53,48 @@ exclude = '''
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["zlbg", "scripts"]
+
+[tool.pixi.workspace]
+channels = ["conda-forge"]
+platforms = ["linux-64"]
+requires-pixi = ">=0.68"
+
+[tool.pixi.dependencies]
+python = "3.10.*"
+astropy = "*"
+black = "*"
+fitsio = "*"
+flake8 = "*"
+git = "*"
+h5py = "*"
+ipykernel = ">=6.0"
+joblib = "*"
+matplotlib = "*"
+numpy = "*"
+pandas = "*"
+pip = "*"
+pyyaml = "*"
+scikit-learn = "*"
+scipy = "*"
+setuptools = ">=61"
+tensorflow = "*"
+wheel = "*"
+
+[tool.pixi.pypi-dependencies]
+desi-lbg = { path = ".", editable = true, extras = ["dev"] }
+
+[tool.pixi.tasks.setup]
+cmd = "bash setup.sh"
+description = "Clone QuasarNET if needed, copy lbgnet modules, and install it editable"
+
+[tool.pixi.tasks.install-kernel]
+cmd = "env -u PYTHONPATH -u PYTHONSTARTUP -u PYTHONHOME python -m ipykernel install --user --name lbg --display-name lbg"
+description = "Register the lbg Jupyter kernel"
+
+[tool.pixi.tasks.format]
+cmd = "black ."
+description = "Format the repository with Black"
+
+[tool.pixi.tasks.format-check]
+cmd = "black --check ."
+description = "Check Black formatting without writing files"
