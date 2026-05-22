@@ -88,6 +88,10 @@ desi-lbg = { path = ".", editable = true, extras = ["dev"] }
 cmd = "bash setup.sh"
 description = "Clone QuasarNET if needed, copy lbgnet modules over to QuasarNET to obtain lbgNET, and register the lbg Jupyter kernel. Installs environment."
 
+[tool.pixi.tasks.reset-lock]
+cmd = "rm -f pixi.lock && pixi install"
+description = "Delete pixi.lock and regenerate it from the manifest"
+
 [tool.pixi.tasks.format]
 cmd = "black ."
 description = "Format the repository with Black"
