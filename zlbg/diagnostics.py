@@ -305,8 +305,6 @@ def build_purity_efficiency_frames(
     is_lbg: np.ndarray,
     thresholds: np.ndarray,
     width: float = 0.1,
-    error_bars: bool = False,
-    confidence_level: float = 0.68,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Build redshift and contaminant purity-efficiency curves over thresholds.
 
@@ -324,11 +322,6 @@ def build_purity_efficiency_frames(
         Threshold grid used to evaluate the curves.
     width : float, optional
         Redshift tolerance used for the redshift-performance metric.
-    error_bars : bool, optional
-        If True, compute Wilson binomial confidence intervals for purity and
-        efficiency.  Adds ``*_lo`` and ``*_hi`` columns to the DataFrames.
-    confidence_level : float, optional
-        Confidence level for the Wilson intervals (default 0.68, i.e. 1σ).
 
     Returns
     -------
@@ -357,26 +350,6 @@ def build_purity_efficiency_frames(
             "efficiency": lbg["efficiency"],
             "purity": lbg["purity"],
         }
-
-        if error_bars:
-            row_dz.update(
-                _wilson_ci_row(
-                    k_eff=dz["k"],
-                    n_eff=dz["n_total"],
-                    k_pur=dz["k"],
-                    n_pur=dz["n_selected"],
-                    confidence_level=confidence_level,
-                )
-            )
-            row_lbg.update(
-                _wilson_ci_row(
-                    k_eff=lbg["k"],
-                    n_eff=lbg["n_total"],
-                    k_pur=lbg["k"],
-                    n_pur=lbg["n_selected"],
-                    confidence_level=confidence_level,
-                )
-            )
 
         results_dz.append(row_dz)
         results_lbg.append(row_lbg)
