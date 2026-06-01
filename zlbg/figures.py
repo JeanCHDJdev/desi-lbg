@@ -391,7 +391,7 @@ def compute_lbgnet_confidence(
     lines: Sequence[str],
     confidence_rank: int = 5,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Extract the legacy lbgnet confidence level and best redshift.
+    """Extract the lbgnet confidence level and best redshift.
 
     Parameters
     ----------
@@ -400,8 +400,7 @@ def compute_lbgnet_confidence(
     lines : Sequence[str]
         Line names matching the QuasarNET outputs.
     confidence_rank : int
-        Rank of the descending line confidence to use. The historical CL used
-        in the notebooks corresponds to ``5``.
+        Rank of the descending line confidence to use. 
 
     Returns
     -------
@@ -920,8 +919,6 @@ def plot_purity_efficiency_curves(
     run_name: str = "",
     width: float = 0.1,
     n_thresholds: int = 5000,
-    error_bars: bool = False,
-    confidence_level: float = 0.68,
     prefix: str = "",
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Plot purity/efficiency vs threshold and the ROC-like curve.
@@ -946,10 +943,6 @@ def plot_purity_efficiency_curves(
         Redshift tolerance.
     n_thresholds : int
         Number of threshold steps.
-    error_bars : bool
-        If True, show Wilson binomial confidence bands as shaded regions.
-    confidence_level : float
-        Confidence level for Wilson intervals (default 0.68, i.e. 1σ).
     prefix : str
         Optional figure name prefix.
 
@@ -966,8 +959,6 @@ def plot_purity_efficiency_curves(
         is_lbg=is_lbg,
         thresholds=thresholds,
         width=width,
-        error_bars=error_bars,
-        confidence_level=confidence_level,
     )
 
     fig_name = f"{prefix}purity_efficiency_{run_name}" if prefix else f"purity_efficiency_{run_name}"
@@ -1013,22 +1004,6 @@ def plot_purity_efficiency_curves(
             linewidth=2,
             alpha=0.8,
         )
-        if error_bars and "efficiency_lo" in df_dz.columns:
-            for df, color in [(df_dz, "cornflowerblue"), (df_lbg, "crimson")]:
-                axes[0].fill_between(
-                    df["cl_th"],
-                    df["efficiency_lo"],
-                    df["efficiency_hi"],
-                    color=color,
-                    alpha=0.15,
-                )
-                axes[0].fill_between(
-                    df["cl_th"],
-                    df["purity_lo"],
-                    df["purity_hi"],
-                    color=color,
-                    alpha=0.15,
-                )
 
         axes[0].set_xlabel("CL Threshold")
         axes[0].set_ylabel("Percentage [%]")
@@ -1056,22 +1031,6 @@ def plot_purity_efficiency_curves(
             linewidth=2,
             alpha=0.8,
         )
-
-        if error_bars and "purity_lo" in df_dz_sorted.columns:
-            axes[1].fill_between(
-                df_dz_sorted["efficiency"],
-                df_dz_sorted["purity_lo"],
-                df_dz_sorted["purity_hi"],
-                color="cornflowerblue",
-                alpha=0.15,
-            )
-            axes[1].fill_between(
-                df_lbg_sorted["efficiency"],
-                df_lbg_sorted["purity_lo"],
-                df_lbg_sorted["purity_hi"],
-                color="crimson",
-                alpha=0.15,
-            )
 
         axes[1].set_xlabel("Efficiency [%]")
         axes[1].set_ylabel("Purity [%]")
