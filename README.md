@@ -19,7 +19,12 @@ pixi run setup
 pixi shell
 ```
 
-`pixi install` syncs the base environment and editable `desi-lbg` install. `pixi run setup` then runs the repository setup flow: it clones `../QuasarNET` if needed, copies `lbgnet/*.py` into `QuasarNET/py/quasarnet/`, installs QuasarNET in editable mode, and registers the `lbg` Jupyter kernel. Run `pixi task list` to see the repository-managed task surface.
+`pixi install` syncs the base environment. `pixi run setup` completes the repository bootstrap: it installs `desi-lbg` in editable mode, clones `../QuasarNET` if needed, copies `lbgnet/*.py` into `QuasarNET/py/quasarnet/`, installs QuasarNET in editable mode, and registers the default `lbg` kernel. Run `pixi task list` to see the repository-managed task surface.
+
+For manual kernel registration, use:
+```bash
+pixi run python -m ipykernel install --user --name lbg --display-name "lbg"
+```
 
 Common commands:
 
@@ -27,6 +32,7 @@ Common commands:
 pixi task list
 pixi run setup
 pixi install
+pixi run test
 pixi run format
 pixi run format-check
 pixi shell

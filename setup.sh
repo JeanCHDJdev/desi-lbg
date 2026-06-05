@@ -2,9 +2,34 @@
 
 set -euo pipefail
 
+show_usage() {
+	cat <<'EOF'
+Usage: bash setup.sh
+
+Install desi-lbg in editable mode, bootstrap QuasarNET/lbgnet, and register the default Jupyter kernel.
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+		-h|--help)
+			show_usage
+			exit 0
+			;;
+		*)
+			echo "Unknown argument: $1" >&2
+			show_usage >&2
+			exit 1
+			;;
+	esac
+done
+
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 quasarnet_dir="${repo_root}/../QuasarNET"
 quasarnet_pkg_dir="${quasarnet_dir}/py/quasarnet"
+
+echo "Installing desi-lbg in editable mode"
+python -m pip install -e "${repo_root}"
 
 if [[ ! -d "${quasarnet_dir}" ]]; then
 	echo "Cloning QuasarNET into ${quasarnet_dir}"
