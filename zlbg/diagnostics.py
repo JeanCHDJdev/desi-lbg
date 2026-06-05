@@ -299,7 +299,8 @@ def eval_purity_efficiency_lbg(
 
 
 def build_purity_efficiency_frames(
-    scores: np.ndarray,
+    scores_classification: np.ndarray,
+    scores_redshift: np.ndarray,
     z_best: np.ndarray,
     z_true: np.ndarray,
     is_lbg: np.ndarray,
@@ -310,8 +311,10 @@ def build_purity_efficiency_frames(
 
     Parameters
     ----------
-    scores : np.ndarray
-        Confidence score used for thresholding.
+    scores_classification : np.ndarray
+        Confidence score used for thresholding classification.
+    scores_redshift : np.ndarray
+        Confidence score used for thresholding redshift predictions.
     z_best : np.ndarray
         Predicted redshift values.
     z_true : np.ndarray
@@ -334,10 +337,11 @@ def build_purity_efficiency_frames(
     results_lbg = []
 
     for threshold in thresholds:
-        selected = scores > threshold
+        selected_classification = scores_classification > threshold
+        selected_redshift = scores_redshift > threshold
 
-        dz = eval_purity_efficiency_z(selected, z_pred=z_best, z_true=z_true, is_lbg=is_lbg, width=width)
-        lbg = eval_purity_efficiency_lbg(selected, is_lbg)
+        dz = eval_purity_efficiency_z(selected_redshift, z_pred=z_best, z_true=z_true, is_lbg=is_lbg, width=width)
+        lbg = eval_purity_efficiency_lbg(selected_classification, is_lbg)
 
         row_dz: dict[str, float] = {
             "cl_th": threshold,
@@ -357,6 +361,143 @@ def build_purity_efficiency_frames(
     df_dz = pd.DataFrame(results_dz).sort_values("efficiency", ascending=False)
     df_lbg = pd.DataFrame(results_lbg).sort_values("efficiency", ascending=False)
     return df_dz, df_lbg
+
+
+def eval_joint_purity_efficiency(
+    selected: np.ndarray,
+    z_pred: np.ndarray,
+    z_true: np.ndarray,
+    is_lbg: np.ndarray,
+    *,
+    width: float = 0.1,
+    extra_success: np.ndarray | None = None,
+) -> dict[str, int | float]:
+    """Evaluate a joint selection + redshift success criterion.
+
+    A selected object counts as a success if it is a true LBG-like object,
+    its predicted redshift is within ``width`` of the truth, and the optional
+    ``extra_success`` is also true. The latter is intended for downstream
+    checks such as Redrock agreement. ``efficiency`` is normalized by the
+    full evaluated sample size so contaminant selection is penalized directly
+    in the frontier.
+    """
+    selected = np.asarray(selected, dtype=bool)
+    z_pred = np.asarray(z_pred, dtype=np.float64)
+    z_true = np.asarray(z_true, dtype=np.float64)
+    is_lbg = np.asarray(is_lbg, dtype=bool)
+
+    if not (selected.shape == z_pred.shape == z_true.shape == is_lbg.shape):
+        raise ValueError("selected, z_pred, z_true, and is_lbg must share the same shape")
+
+    success_mask = selected & is_lbg & (np.abs(z_true - z_pred) <= width)
+
+    if extra_success is not None:
+        extra_success = np.asarray(extra_success, dtype=bool)
+        if extra_success.shape != selected.shape:
+            raise ValueError("extra_success must share the same shape as the inputs")
+        success_mask &= extra_success
+
+    n_selected = int(np.sum(selected))
+    n_total = int(selected.size)
+    n_lbg_selected = int(np.sum(selected & is_lbg))
+    k = int(np.sum(success_mask))
+
+    efficiency = (k / n_total * 100.0) if n_total > 0 else 0.0
+    purity = (k / n_selected * 100.0) if n_selected > 0 else 100.0
+    joint_success_rate = (k / n_lbg_selected * 100.0) if n_lbg_selected > 0 else 100.0
+
+    return {
+        "k": k,
+        "n_selected": n_selected,
+        "n_lbg_selected": n_lbg_selected,
+        "n_total": n_total,
+        "efficiency": efficiency,
+        "purity": purity,
+        "joint_success_rate": joint_success_rate,
+    }
+
+
+def build_joint_purity_efficiency_frame(
+    scores_classification: np.ndarray,
+    scores_redshift: np.ndarray,
+    z_best: np.ndarray,
+    z_true: np.ndarray,
+    is_lbg: np.ndarray,
+    thresholds: np.ndarray,
+    *,
+    width: float = 0.1,
+    extra_success: np.ndarray | None = None,
+) -> pd.DataFrame:
+    """Build a joint purity-efficiency curve over a shared threshold grid.
+
+    Parameters
+    ----------
+    scores_classification : np.ndarray
+        Score used for the LBG-selection threshold.
+    scores_redshift : np.ndarray
+        Score used for the redshift-selection threshold.
+    z_best : np.ndarray
+        Predicted redshifts associated with the same spectra.
+    z_true : np.ndarray
+        Ground-truth redshifts.
+    is_lbg : np.ndarray
+        Boolean mask for true LBG-like targets.
+    thresholds : np.ndarray
+        Threshold grid applied to both score arrays.
+    width : float, optional
+        Redshift tolerance used to define a successful prediction.
+    extra_success : np.ndarray | None, optional
+        Optional boolean mask applied on top of the redshift success criterion.
+        This is useful for downstream checks such as successful Redrock fits.
+
+    Returns
+    -------
+    pandas.DataFrame
+        DataFrame containing ``cl_th``, counts, ``efficiency``, ``purity``,
+        and ``joint_success_rate``.
+    """
+    scores_classification = np.asarray(scores_classification, dtype=np.float64)
+    scores_redshift = np.asarray(scores_redshift, dtype=np.float64)
+    z_best = np.asarray(z_best, dtype=np.float64)
+    z_true = np.asarray(z_true, dtype=np.float64)
+    is_lbg = np.asarray(is_lbg, dtype=bool)
+    thresholds = np.asarray(thresholds, dtype=np.float64)
+
+    if scores_classification.shape != scores_redshift.shape:
+        raise ValueError("scores_classification and scores_redshift must share the same shape")
+    if not (scores_classification.shape == z_best.shape == z_true.shape == is_lbg.shape):
+        raise ValueError("scores_classification, scores_redshift, z_best, z_true, and is_lbg must share the same shape")
+
+    if extra_success is not None:
+        extra_success = np.asarray(extra_success, dtype=bool)
+        if extra_success.shape != scores_classification.shape:
+            raise ValueError("extra_success must share the same shape as the inputs")
+
+    results = []
+    for threshold in thresholds:
+        selected = (scores_classification > threshold) & (scores_redshift > threshold)
+        metrics = eval_joint_purity_efficiency(
+            selected,
+            z_pred=z_best,
+            z_true=z_true,
+            is_lbg=is_lbg,
+            width=width,
+            extra_success=extra_success,
+        )
+        results.append(
+            {
+                "cl_th": float(threshold),
+                "k": int(metrics["k"]),
+                "n_selected": int(metrics["n_selected"]),
+                "n_lbg_selected": int(metrics["n_lbg_selected"]),
+                "n_total": int(metrics["n_total"]),
+                "efficiency": float(metrics["efficiency"]),
+                "purity": float(metrics["purity"]),
+                "joint_success_rate": float(metrics["joint_success_rate"]),
+            }
+        )
+
+    return pd.DataFrame(results).sort_values("efficiency", ascending=False)
 
 
 def _wilson_ci_row(

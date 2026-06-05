@@ -32,3 +32,8 @@ pixi run format-check
 pixi shell
 pixi clean && pixi run setup
 ```
+
+## Minor caveat
+----------------
+
+Due to an ingestion bug, three specific petals were used twice each during training. This has now been fixed, but the models have not been re-ran. This makes for minor data duplicates.

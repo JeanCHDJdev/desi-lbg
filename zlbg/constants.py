@@ -51,6 +51,11 @@ METRIC_DEFINITIONS: dict[str, MetricDefinition] = {
     "default": {
         "good": LBG_LIKE_TYPES,
         "bad": CONTAMINANT_TYPES,
+        "score_mode": "grouped_fraction",
+    },
+    "default_max_times_inverse_max": {
+        "good": LBG_LIKE_TYPES,
+        "bad": CONTAMINANT_TYPES,
         "score_mode": "max_times_inverse_max",
     },
     "exclude_lbg": {

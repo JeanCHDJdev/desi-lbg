@@ -353,8 +353,11 @@ def compute_zlbg_metric(
         raw_margin = good - bad_max
         score = 0.5 * (raw_margin + 1.0)
     elif score_mode == "grouped_fraction":
-        good = np.sum(probabilities[:, good_indices], axis=1)
-        bad = np.sum(probabilities[:, bad_indices], axis=1)
+        # Promote the grouped-fraction arithmetic to float64 so tiny
+        # contaminant mass does not round away and saturate the score at 1.
+        grouped_probabilities = probabilities.astype(np.float64, copy=False)
+        good = np.sum(grouped_probabilities[:, good_indices], axis=1)
+        bad = np.sum(grouped_probabilities[:, bad_indices], axis=1)
         denominator = good + bad
         score = np.divide(
             good,
@@ -400,7 +403,7 @@ def compute_lbgnet_confidence(
     lines : Sequence[str]
         Line names matching the QuasarNET outputs.
     confidence_rank : int
-        Rank of the descending line confidence to use. 
+        Rank of the descending line confidence to use.
 
     Returns
     -------
@@ -415,6 +418,43 @@ def compute_lbgnet_confidence(
     return scores, np.asarray(z_pred)
 
 
+def compute_zlbg_sigma_z(
+    knn: Any,
+    embeddings: np.ndarray,
+) -> np.ndarray:
+    """Estimate local redshift scatter from the zlbg KNN neighbourhood."""
+    embedding_array = np.asarray(embeddings)
+    if embedding_array.ndim != 2:
+        raise ValueError("embeddings must be a 2D array with shape (n_samples, n_features).")
+
+    fitted_redshifts = np.asarray(knn._y)
+    resolved_neighbors = getattr(knn, "n_neighbors")
+    if resolved_neighbors < 1:
+        raise ValueError("n_neighbors must be at least 1.")
+
+    distances, indices = knn.kneighbors(embedding_array, n_neighbors=resolved_neighbors, return_distance=True)
+    neighbor_redshifts = fitted_redshifts[indices]
+
+    assert np.all(distances > 0.0), "Distances must be non-negative to compute local scatter."
+    weights = 1.0 / distances
+    weights /= np.sum(weights, axis=1, keepdims=True)
+
+    local_mean = np.sum(weights * neighbor_redshifts, axis=1)
+    sigma_z = np.sqrt(np.sum(weights * (neighbor_redshifts - local_mean[:, None]) ** 2, axis=1))
+    return sigma_z
+
+
+def compute_zlbg_qz_flag(
+    knn: Any,
+    embeddings: np.ndarray,
+    *,
+    width: float = 0.1,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the local KNN scatter and the associated zlbg redshift-quality flag."""
+    sigma_z = compute_zlbg_sigma_z(knn, embeddings)
+    return sigma_z, np.exp(-0.5 * (np.asarray(sigma_z, dtype=float) / width) ** 2)
+
+
 def evaluate_zlbg_run(
     model_index: int,
     run_name: str,
@@ -422,6 +462,8 @@ def evaluate_zlbg_run(
     *,
     class_labels: Sequence[str] | None = None,
     metric_name: str = "default",
+    score_transform: str = "default",
+    width: float = 0.1,
 ) -> dict[str, Any]:
     """Load a zlbg run and evaluate it on an input array.
 
@@ -437,6 +479,12 @@ def evaluate_zlbg_run(
         Fallback class labels when the classifier config omits them.
     metric_name : str
         Named scalar score to compute from the classifier outputs.
+    score_transform : str
+        Either ``"default"`` (default) to use ``classification_score * qz_flag``,
+        ``"classification_score"`` to keep the classification metric, or
+        ``"qz_flag"`` to use only the redshift-quality flag.
+    width : float
+        Redshift tolerance used when constructing the ``qz_flag`` (same as the redrock prior).
 
     Returns
     -------
@@ -468,17 +516,32 @@ def evaluate_zlbg_run(
     embeddings = embed_spectra(encoder, np.asarray(X_test), which="repr")
     z_pred = knn.predict(embeddings)
     y_pred_probs = classifier.predict(embeddings, verbose=0)
-    scores = compute_zlbg_metric(
+    raw_scores = compute_zlbg_metric(
         y_pred_probs=y_pred_probs,
         class_labels=resolved_labels,
         metric_name=metric_name,
     )
+    sigma_knnz, qz_flag = compute_zlbg_qz_flag(knn, embeddings, width=width)
+    if score_transform == "default":
+        scores = raw_scores * qz_flag
+    elif score_transform == "classification_score":
+        scores = raw_scores
+    elif score_transform == "qz_flag":
+        scores = qz_flag
+    else:
+        raise ValueError(
+            f"Unknown score_transform '{score_transform}'. Must be 'default', 'classification_score', or 'qz_flag'."
+        )
+
     return {
         "z_pred": np.asarray(z_pred),
-        "scores": scores,
+        "scores_redshift": np.asarray(scores),
+        "scores_class": np.asarray(raw_scores),
+        "sigma_knnz": np.asarray(sigma_knnz),
+        "qz_flag": np.asarray(qz_flag),
+        "score_transform": np.asarray(score_transform),
         "y_pred_probs": np.asarray(y_pred_probs),
         "class_labels": list(resolved_labels),
-        "metric_name": metric_name,
         "metric_formula": describe_zlbg_metric(metric_name),
     }
 
@@ -910,7 +973,8 @@ def plot_redshift_hexbin(
 
 def plot_purity_efficiency_curves(
     pm: PlotManager,
-    scores: np.ndarray,
+    scores_classification: np.ndarray,
+    scores_redshift: np.ndarray,
     z_pred: np.ndarray,
     z_true: np.ndarray,
     is_lbg: np.ndarray,
@@ -927,8 +991,10 @@ def plot_purity_efficiency_curves(
     ----------
     pm : PlotManager
         PlotManager instance.
-    scores : np.ndarray
-        Per-object confidence scores used for thresholding.
+    scores_classification : np.ndarray
+        Per-object classification scores used for contaminant thresholding.
+    scores_redshift : np.ndarray
+        Per-object score used for redshift thresholding.
     z_pred : np.ndarray
         Predicted redshifts.
     z_true : np.ndarray
@@ -953,7 +1019,8 @@ def plot_purity_efficiency_curves(
     """
     thresholds = np.linspace(0.0, 1.0 - 1e-5, n_thresholds)
     df_dz, df_lbg = zdiag.build_purity_efficiency_frames(
-        scores=scores,
+        scores_classification=np.asarray(scores_classification),
+        scores_redshift=np.asarray(scores_redshift),
         z_best=z_pred,
         z_true=z_true,
         is_lbg=is_lbg,
@@ -1005,13 +1072,23 @@ def plot_purity_efficiency_curves(
             alpha=0.8,
         )
 
-        axes[0].set_xlabel("CL Threshold")
+        axes[0].set_xlabel("Score threshold")
         axes[0].set_ylabel("Percentage [%]")
         axes[0].set_title(f"{net_label} — {run_label}")
         axes[0].set_ylim(50, 101)
         axes[0].set_xlim(0.0, 1.0)
         axes[0].legend(fontsize=10, loc="lower left")
         axes[0].grid(True, which="both", alpha=0.3)
+
+        df_dz_sorted = df_dz.sort_values("efficiency")
+        df_lbg_sorted = df_lbg.sort_values("efficiency")
+        axes[1].plot(
+            df_dz_sorted["efficiency"],
+            df_dz_sorted["purity"],
+            ha="right",
+            va="top",
+            fontsize=9,
+        )
 
         df_dz_sorted = df_dz.sort_values("efficiency")
         df_lbg_sorted = df_lbg.sort_values("efficiency")
@@ -1049,6 +1126,8 @@ def plot_purity_efficiency_grid(
     *,
     run_names: list[str] | None = None,
     width: float = 0.1,
+    classification_threshold_label: str = "Classification score threshold",
+    redshift_threshold_label: str = "Redshift score threshold",
     prefix: str = "",
     fig_name: str | None = None,
 ) -> None:
@@ -1069,6 +1148,10 @@ def plot_purity_efficiency_grid(
         ``None``, all keys are plotted.
     width : float
         Redshift tolerance for labels.
+    classification_threshold_label : str
+        X-axis label for the contaminant-selection threshold panel.
+    redshift_threshold_label : str
+        X-axis label for the redshift-performance threshold panel.
     prefix : str
         Optional figure name prefix.
     fig_name : str | None
@@ -1093,6 +1176,8 @@ def plot_purity_efficiency_grid(
             run_curves=selected_curves,
             colors=selected_colors,
         )
+        axes[0, 0].set_xlabel(classification_threshold_label, fontsize=15)
+        axes[1, 0].set_xlabel(redshift_threshold_label, fontsize=15)
         fig.suptitle("Purity / Efficiency comparison", fontsize=16, y=1.01)
 
     logger.info("Saved purity/efficiency grid figure: %s", fig_name)
@@ -1277,7 +1362,8 @@ class ModelFigures:
     def plot_purity_efficiency_curves(
         self,
         run_name: str,
-        scores: np.ndarray,
+        scores_classification: np.ndarray,
+        scores_redshift: np.ndarray,
         z_pred: np.ndarray,
         z_true: np.ndarray,
         is_lbg: np.ndarray,
@@ -1286,7 +1372,8 @@ class ModelFigures:
         """Generate purity/efficiency figure."""
         return plot_purity_efficiency_curves(
             self.pm,
-            scores,
+            scores_classification,
+            scores_redshift,
             z_pred,
             z_true,
             is_lbg,

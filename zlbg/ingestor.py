@@ -410,6 +410,7 @@ class LBGIngestor:
                 )
             else:
                 print(f"{filename_spectra} not found")
+                continue
             if tids_p.size != 0:
                 if one_petal == 0:
                     tids = np.array(tids_p)
@@ -725,7 +726,7 @@ class LBGIngestor:
         for i, g in enumerate(self.spectra_types):
             print(f"number of {g}s: ", np.sum((Y[:, i] == 1)))
 
-    def request_sample(self, sample="VI", depths=None):
+    def request_sample(self, sample="VI", depths=None, subsets=None):
         """
         Request a specific sample from the datasets.
         Available samples are:
@@ -742,8 +743,12 @@ class LBGIngestor:
         sample : str
             The sample to request. Must be one of "VI", "ELG", "QSO", "Sim LBG",
             "t26_SUPRIME", or "XMM".
-        depth : str, optional
-            Optionally, a specific observation depth (depends on the chosen sample).
+        depths : str | list[str], optional
+            Optionally, one or more observation depths (depends on the chosen sample).
+        subsets : int | list[int], optional
+            Optional deep-fuji subset selection for ``sample="VI"``. Supported only
+            for single-depth ``120min`` or ``60min`` requests. If omitted, all
+            available subsets for the requested VI depth are used.
         """
         avb_samples = ["VI", "ELG", "QSO", "t26_SUPRIME", "XMM"]
         if sample not in avb_samples and "Sim LBG" not in sample:
@@ -761,6 +766,26 @@ class LBGIngestor:
             assert len(depths) > 0, "No depths specified"
             return depths
 
+        def format_subsets(subsets, accepted_subsets):
+            if subsets is None:
+                return accepted_subsets
+            if isinstance(subsets, (int, np.integer)):
+                subsets = [int(subsets)]
+
+            normalized_subsets = []
+            for subset in subsets:
+                subset_int = int(subset)
+                if subset_int not in accepted_subsets:
+                    raise ValueError(f"subset must be one of {accepted_subsets}")
+                if subset_int not in normalized_subsets:
+                    normalized_subsets.append(subset_int)
+
+            assert len(normalized_subsets) > 0, "No subsets specified"
+            return normalized_subsets
+
+        if subsets is not None and sample != "VI":
+            raise ValueError("subsets is only supported for sample='VI'")
+
         vi_dir = get_datasets_dir()
 
         prefix_list = []
@@ -769,6 +794,10 @@ class LBGIngestor:
 
         if sample == "VI":
             depths = format_depth(depths, accepted_depths=["max", "120min", "60min"])
+            if subsets is not None and len(depths) != 1:
+                raise ValueError("subsets can only be specified when requesting a single VI depth")
+            if subsets is not None and "max" in depths:
+                raise ValueError("subsets is not supported for VI depth='max'")
 
             if "max" in depths:
                 #### tile 80871 with VI (deep-fuji)
@@ -785,7 +814,8 @@ class LBGIngestor:
 
             if "120min" in depths:
                 #### tile 80871 with VI (deep-fuji) - 120 minutes
-                for subset in range(1, 2):
+                vi_120min_subsets = format_subsets(subsets, accepted_subsets=[1, 2])
+                for subset in vi_120min_subsets:
                     prefix_list.append(
                         "/global/cfs/cdirs/desi/users/raichoor/laelbg/deep-fuji/tiles/120min/80871/"
                         + str(subset)
@@ -796,7 +826,8 @@ class LBGIngestor:
 
             if "60min" in depths:
                 #### tile 80871 with VI (deep-fuji) - 60 minutes
-                for subset in range(1, 5):
+                vi_60min_subsets = format_subsets(subsets, accepted_subsets=[1, 2, 3, 4])
+                for subset in vi_60min_subsets:
                     prefix_list.append(
                         "/global/cfs/cdirs/desi/users/raichoor/laelbg/deep-fuji/tiles/60min/80871/"
                         + str(subset)
