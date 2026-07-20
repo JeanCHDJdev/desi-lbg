@@ -14,12 +14,11 @@ Local development uses `pixi`, with `pyproject.toml` as the project manifest.
 ```bash
 git clone https://github.com/JeanCHDJdev/desi-lbg.git
 cd desi-lbg
-pixi install
 pixi run setup
 pixi shell
 ```
 
-`pixi install` syncs the base environment. `pixi run setup` completes the repository bootstrap: it installs `desi-lbg` in editable mode, clones `../QuasarNET` if needed, copies `lbgnet/*.py` into `QuasarNET/py/quasarnet/`, installs QuasarNET in editable mode, and registers the default `lbg` kernel. Run `pixi task list` to see the repository-managed task surface.
+`pixi run setup` installs the environment and completes the repository bootstrap: installs `desi-lbg` in editable mode, clones `../QuasarNET` if needed, copies `lbgnet/*.py` into `QuasarNET/py/quasarnet/`, installs QuasarNET in editable mode, registers the default `lbg` kernel, and installs Dathomir if available. Run `pixi task list` to see the repository-managed task surface.
 
 For manual kernel registration, use:
 ```bash
@@ -37,6 +36,15 @@ pixi run format
 pixi run format-check
 pixi shell
 pixi clean && pixi run setup
+```
+
+## AI Workflow (Dathomir)
+
+[Dathomir](https://github.com/JeanCHDJdev/dathomir) is installed automatically by `pixi run setup` and provides AI agent workflows for reproducible science: skills, agents, and hooks for hypothesis-driven development.
+
+```bash
+pixi run dathomir-init   # first-time project setup (interview-driven)
+pixi run dathomir-sync   # pull template updates into an existing project
 ```
 
 ## Minor caveat

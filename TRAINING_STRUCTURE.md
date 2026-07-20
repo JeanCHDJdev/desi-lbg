@@ -8,20 +8,22 @@ Use the installed script `desi-lbg-train` or `python -m zlbg.train`.
 ```text
 desi-lbg/
 ├── data/
-│   ├── data_{number}/
-│   │   ├── data_train.parquet
-│   │   ├── data_val.parquet
-│   │   ├── data_test.parquet
-│   │   ├── data_ext_test.parquet
-│   │   ├── augmentation_config.yaml
-│   │   ├── ingestor_config.yaml
-│   │   └── ids_description.npz
-|   └── data_fiducial/
-|       └── ...
+│   └── <data_dir>/             ← user-specified; defaults to data_fiducial
+│       ├── data_train.parquet
+│       ├── data_val.parquet
+│       ├── data_test.parquet
+│       ├── data_ext_test.parquet
+│       ├── augmentation_config.yaml
+│       ├── ingestor_config.yaml
+│       └── ids_description.npz
 └── models/
-    └── model_{number}/
+    └── <model_dir>/            ← user-specified (e.g. fiducial, model_dl2A)
+        ├── training_config.yaml
+        ├── data_configs/
+        │   ├── ingestor_config.yaml
+        │   └── augmentation_config.yaml
         ├── zlbg/
-        │   └── {run_name}/
+        │   └── <run_name>/     ← aug | no_aug | … (from DEFAULT_SHARED_TRAINING_CONFIGS)
         │       ├── training.log
         │       ├── backend/
         │       │   └── model.keras
@@ -37,7 +39,7 @@ desi-lbg/
         │           ├── classifier_history.npz
         │           └── classifier_config.yaml
         └── lbgnet/
-            └── {run_name}/
+            └── <run_name>/
                 ├── training.log
                 ├── backend/
                 │   ├── quasarnet.keras
@@ -49,6 +51,8 @@ desi-lbg/
 
 ## Notes
 
-- `data/data_{number}` is the canonical split directory for a shared experiment index.
-- `models/model_{number}/zlbg/{run_name}` groups outputs by purpose: `backend/` for the contrastive encoder, `redshifts/` for the KNN regressor, `classifier/` for the MLP head, and `training/` for configs and metadata.
-- `models/model_{number}/lbgnet/{run_name}` follows the same convention: `backend/` for the QuasarNET model and history, `training/` for configs and metadata.
+- Run names (`aug`, `no_aug`, `aug_merge_val_with_train`, …) are defined in `zlbg.constants.DEFAULT_SHARED_TRAINING_CONFIGS`. Model-specific `training_config.yaml` files only need `zlbg` and `quasarnet` hyperparameter sections; run definitions are loaded from constants automatically when no `runs` key is present.
+- `<data_dir>` defaults to `data_fiducial` and is set with `--data` when calling `scripts/train.py`.
+- `<model_dir>` is set with `--model-dir` (e.g. `models/fiducial`).
+- `models/<model_dir>/zlbg/<run_name>` groups outputs by purpose: `backend/` for the contrastive encoder, `redshifts/` for the KNN regressor, `classifier/` for the MLP head, and `training/` for configs and metadata.
+- `models/<model_dir>/lbgnet/<run_name>` follows the same convention: `backend/` for the QuasarNET model and history, `training/` for configs and metadata.

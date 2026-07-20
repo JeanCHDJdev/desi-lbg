@@ -52,6 +52,17 @@ python -m pip install -e "${quasarnet_dir}"
 echo "Registering Jupyter kernel"
 env -u PYTHONPATH -u PYTHONSTARTUP -u PYTHONHOME python -m ipykernel install --user --name lbg --display-name lbg
 
+echo "Installing Dathomir AI workflow (optional; skipped on failure)"
+if python -m pip install git+https://github.com/JeanCHDJdev/dathomir.git@main; then
+	if [[ -f "${repo_root}/DATHOMIR.md" ]]; then
+		dathomir sync || true
+	else
+		dathomir init -y || true
+	fi
+else
+	echo "Dathomir install skipped"
+fi
+
 echo "Success. Enter the environment with: pixi shell"
 echo "Available project tasks: pixi task list"
 echo "For the full repository setup flow, run: pixi run setup"

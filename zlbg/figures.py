@@ -8,7 +8,7 @@ artifacts and produces publication-quality figures under the PlotManager root.
 Usage
 -----
     from zlbg.figures import ModelFigures
-    mf = ModelFigures(model_index=0)
+    mf = ModelFigures(model_dir="models/fiducial")
     mf.plot_training_losses("aug")
     mf.plot_classifier_history("aug")
     mf.plot_redshift_hexbin("aug")
@@ -58,41 +58,13 @@ def _format_run_label(run_name: str) -> str:
     return run_name.replace("_", " ").title()
 
 
-def resolve_data_number(model_index: int, run_name: str) -> int | None:
-    """Read the ``data_info.yaml`` for a zlbg run and return the data number.
-
-    Parameters
-    ----------
-    model_index : int
-        Model experiment index.
-    run_name : str
-        Run name under ``models/model_{n}/zlbg/{run_name}/``.
-
-    Returns
-    -------
-    int | None
-        The data number, or ``None`` when the run used ``data_fiducial``.
-    """
-    model_root = zfile.get_model_root_directory(model_index)
-    data_info_path = model_root / "zlbg" / run_name / "training" / "data_info.yaml"
-    assert data_info_path.exists(), f"Missing data_info.yaml: {data_info_path}"
-
-    with open(data_info_path, "r", encoding="utf-8") as fh:
-        data_info = yaml.safe_load(fh) or {}
-
-    raw = data_info.get("data_number")
-    if raw is None or str(raw).lower() == "fiducial":
-        return None
-    return int(raw)
-
-
-def get_run_dir(model_index: int, run_name: str, backend: str = "zlbg") -> Path:
+def get_run_dir(model_dir: Path | str, run_name: str, backend: str = "zlbg") -> Path:
     """Return the run directory for a backend and run name.
 
     Parameters
     ----------
-    model_index : int
-        Model experiment index.
+    model_dir : Path | str
+        Root directory of the experiment (contains ``training_config.yaml``).
     run_name : str
         Name of the training run variant.
     backend : str
@@ -103,11 +75,10 @@ def get_run_dir(model_index: int, run_name: str, backend: str = "zlbg") -> Path:
     Path
         Resolved directory path.
     """
-    model_root = zfile.get_model_root_directory(model_index)
-    return model_root / backend / run_name
+    return Path(model_dir) / backend / run_name
 
 
-def load_training_losses(model_index: int, run_name: str) -> dict[str, np.ndarray]:
+def load_training_losses(model_dir: Path | str, run_name: str) -> dict[str, np.ndarray]:
     """Load contrastive training losses from ``training/training_losses.npz``.
 
     Parameters
@@ -122,13 +93,13 @@ def load_training_losses(model_index: int, run_name: str) -> dict[str, np.ndarra
     dict[str, np.ndarray]
         Dictionary with ``train_loss`` and ``val_loss`` arrays.
     """
-    path = get_run_dir(model_index, run_name) / "training" / "training_losses.npz"
+    path = get_run_dir(model_dir, run_name) / "training" / "training_losses.npz"
     assert path.exists(), f"Missing training losses: {path}"
     with np.load(path) as npz:
         return {k: npz[k] for k in npz.files}
 
 
-def load_classifier_history(model_index: int, run_name: str) -> dict[str, np.ndarray]:
+def load_classifier_history(model_dir: Path | str, run_name: str) -> dict[str, np.ndarray]:
     """Load classifier training history from ``classifier/classifier_history.npz``.
 
     Parameters
@@ -143,13 +114,13 @@ def load_classifier_history(model_index: int, run_name: str) -> dict[str, np.nda
     dict[str, np.ndarray]
         Keys typically include ``loss``, ``accuracy``, ``val_loss``, ``val_accuracy``.
     """
-    path = get_run_dir(model_index, run_name) / "classifier" / "classifier_history.npz"
+    path = get_run_dir(model_dir, run_name) / "classifier" / "classifier_history.npz"
     assert path.exists(), f"Missing classifier history: {path}"
     with np.load(path) as npz:
         return {k: npz[k] for k in npz.files}
 
 
-def load_knn_regressor(model_index: int, run_name: str) -> Any:
+def load_knn_regressor(model_dir: Path | str, run_name: str) -> Any:
     """Load the KNN redshift regressor from ``redshifts/knn_regressor.joblib``.
 
     Parameters
@@ -164,12 +135,12 @@ def load_knn_regressor(model_index: int, run_name: str) -> Any:
     object
         Fitted scikit-learn KNN regressor.
     """
-    path = get_run_dir(model_index, run_name) / "redshifts" / "knn_regressor.joblib"
+    path = get_run_dir(model_dir, run_name) / "redshifts" / "knn_regressor.joblib"
     assert path.exists(), f"Missing KNN regressor: {path}"
     return joblib.load(path)
 
 
-def load_classifier_config(model_index: int, run_name: str) -> dict[str, Any]:
+def load_classifier_config(model_dir: Path | str, run_name: str) -> dict[str, Any]:
     """Load classifier config from ``classifier/classifier_config.yaml``.
 
     Parameters
@@ -184,13 +155,13 @@ def load_classifier_config(model_index: int, run_name: str) -> dict[str, Any]:
     dict
         Classifier configuration.
     """
-    path = get_run_dir(model_index, run_name) / "classifier" / "classifier_config.yaml"
+    path = get_run_dir(model_dir, run_name) / "classifier" / "classifier_config.yaml"
     assert path.exists(), f"Missing classifier config: {path}"
     with open(path, "r", encoding="utf-8") as fh:
         return yaml.safe_load(fh) or {}
 
 
-def load_data_info(model_index: int, run_name: str) -> dict[str, Any]:
+def load_data_info(model_dir: Path | str, run_name: str) -> dict[str, Any]:
     """Load ``training/data_info.yaml`` for a given run.
 
     Parameters
@@ -205,13 +176,13 @@ def load_data_info(model_index: int, run_name: str) -> dict[str, Any]:
     dict
         Data info payload.
     """
-    path = get_run_dir(model_index, run_name) / "training" / "data_info.yaml"
+    path = get_run_dir(model_dir, run_name) / "training" / "data_info.yaml"
     assert path.exists(), f"Missing data_info.yaml: {path}"
     with open(path, "r", encoding="utf-8") as fh:
         return yaml.safe_load(fh) or {}
 
 
-def load_lbgnet_history(model_index: int, run_name: str) -> dict[str, np.ndarray]:
+def load_lbgnet_history(model_dir: Path | str, run_name: str) -> dict[str, np.ndarray]:
     """Load lbgnet training history from ``backend/quasarnet_history.npz``.
 
     Parameters
@@ -226,13 +197,13 @@ def load_lbgnet_history(model_index: int, run_name: str) -> dict[str, np.ndarray
     dict[str, np.ndarray]
         Dictionary containing the saved Keras history arrays.
     """
-    path = get_run_dir(model_index, run_name, backend="lbgnet") / "backend" / "quasarnet_history.npz"
+    path = get_run_dir(model_dir, run_name, backend="lbgnet") / "backend" / "quasarnet_history.npz"
     assert path.exists(), f"Missing lbgnet history: {path}"
     with np.load(path) as npz:
         return {k: npz[k] for k in npz.files}
 
 
-def load_lbgnet_config(model_index: int, run_name: str) -> dict[str, Any]:
+def load_lbgnet_config(model_dir: Path | str, run_name: str) -> dict[str, Any]:
     """Load lbgnet config from ``training/quasarnet_config.yaml``.
 
     Parameters
@@ -247,7 +218,7 @@ def load_lbgnet_config(model_index: int, run_name: str) -> dict[str, Any]:
     dict[str, Any]
         Saved QuasarNET training metadata.
     """
-    path = get_run_dir(model_index, run_name, backend="lbgnet") / "training" / "quasarnet_config.yaml"
+    path = get_run_dir(model_dir, run_name, backend="lbgnet") / "training" / "quasarnet_config.yaml"
     assert path.exists(), f"Missing lbgnet config: {path}"
     with open(path, "r", encoding="utf-8") as fh:
         return yaml.safe_load(fh) or {}
@@ -435,7 +406,10 @@ def compute_zlbg_sigma_z(
     distances, indices = knn.kneighbors(embedding_array, n_neighbors=resolved_neighbors, return_distance=True)
     neighbor_redshifts = fitted_redshifts[indices]
 
-    assert np.all(distances > 0.0), "Distances must be non-negative to compute local scatter."
+    assert np.all(distances > 0.0), (
+        "Distances must be positive to compute local scatter."
+        "=> 0 distance means this comes from the fitted training set."
+    )
     weights = 1.0 / distances
     weights /= np.sum(weights, axis=1, keepdims=True)
 
@@ -447,30 +421,49 @@ def compute_zlbg_sigma_z(
 def compute_zlbg_qz_flag(
     knn: Any,
     embeddings: np.ndarray,
-    *,
-    width: float = 0.1,
+    width,
+    z_pred,
+    scale_z_by_1pz,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Return the local KNN scatter and the associated zlbg redshift-quality flag."""
+    """Return the local KNN scatter and the associated zlbg redshift-quality flag.
+
+    Parameters
+    ----------
+    knn : fitted KNeighborsRegressor
+    embeddings : np.ndarray, shape (n, d)
+    width : float
+        Tolerance used in the Gaussian prior (or ell_z when *scale_z_by_1pz*).
+    z_pred : np.ndarray | None
+        Predicted redshifts; required when *scale_z_by_1pz* is True.
+    scale_z_by_1pz : bool
+        If True, the per-object tolerance is ``width * (1 + z_pred)``.
+    """
     sigma_z = compute_zlbg_sigma_z(knn, embeddings)
-    return sigma_z, np.exp(-0.5 * (np.asarray(sigma_z, dtype=float) / width) ** 2)
+    if scale_z_by_1pz:
+        if z_pred is None:
+            raise ValueError("z_pred must be provided when scale_z_by_1pz=True")
+        tol = width * (1.0 + np.asarray(z_pred, dtype=float))
+    else:
+        tol = width
+    return sigma_z, np.exp(-0.5 * (np.asarray(sigma_z, dtype=float) / tol) ** 2)
 
 
 def evaluate_zlbg_run(
-    model_index: int,
+    model_dir: Path | str,
     run_name: str,
     X_test: np.ndarray,
-    *,
-    class_labels: Sequence[str] | None = None,
-    metric_name: str = "default",
-    score_transform: str = "default",
-    width: float = 0.1,
+    class_labels: Sequence[str],
+    metric_name: str,
+    score_transform: str,
+    width: float,
+    scale_z_by_1pz: bool,
 ) -> dict[str, Any]:
     """Load a zlbg run and evaluate it on an input array.
 
     Parameters
     ----------
-    model_index : int
-        Model experiment index.
+    model_dir : Path | str
+        Directory containing the model files.
     run_name : str
         Run name.
     X_test : np.ndarray
@@ -484,7 +477,10 @@ def evaluate_zlbg_run(
         ``"classification_score"`` to keep the classification metric, or
         ``"qz_flag"`` to use only the redshift-quality flag.
     width : float
-        Redshift tolerance used when constructing the ``qz_flag`` (same as the redrock prior).
+        Redshift tolerance (or ell_z when *scale_z_by_1pz* is True) used when
+        constructing the ``qz_flag``, matching the Redrock prior convention.
+    scale_z_by_1pz : bool
+        If True, the per-object qz_flag tolerance is ``width * (1 + z_pred)``.
 
     Returns
     -------
@@ -495,18 +491,18 @@ def evaluate_zlbg_run(
     import tensorflow as tf
     from tensorflow.keras import backend as K
 
-    run_dir = get_run_dir(model_index, run_name)
+    run_dir = get_run_dir(model_dir, run_name)
     with tf.keras.utils.custom_object_scope({"K": K}):
         encoder = tf.keras.models.load_model(
             run_dir / "backend" / "model.keras",
             safe_mode=False,
         )
-    knn = load_knn_regressor(model_index, run_name)
+    knn = load_knn_regressor(model_dir, run_name)
     classifier = tf.keras.models.load_model(
         run_dir / "classifier" / "classifier.keras",
         safe_mode=False,
     )
-    classifier_config = load_classifier_config(model_index, run_name)
+    classifier_config = load_classifier_config(model_dir, run_name)
     resolved_labels = classifier_config.get("class_labels", class_labels)
     if resolved_labels is None:
         raise ValueError("class_labels must be provided when classifier_config.yaml has no class_labels.")
@@ -521,7 +517,9 @@ def evaluate_zlbg_run(
         class_labels=resolved_labels,
         metric_name=metric_name,
     )
-    sigma_knnz, qz_flag = compute_zlbg_qz_flag(knn, embeddings, width=width)
+    sigma_knnz, qz_flag = compute_zlbg_qz_flag(
+        knn, embeddings, width=width, z_pred=z_pred, scale_z_by_1pz=scale_z_by_1pz
+    )
     if score_transform == "default":
         scores = raw_scores * qz_flag
     elif score_transform == "classification_score":
@@ -547,10 +545,9 @@ def evaluate_zlbg_run(
 
 
 def evaluate_lbgnet_run(
-    model_index: int,
+    model_dir: Path | str,
     run_name: str,
     X_test: np.ndarray,
-    *,
     lines: Sequence[str],
     confidence_rank: int = 5,
 ) -> dict[str, Any]:
@@ -558,8 +555,8 @@ def evaluate_lbgnet_run(
 
     Parameters
     ----------
-    model_index : int
-        Model experiment index.
+    model_dir : Path | str
+        Directory containing the model files.
     run_name : str
         Run name.
     X_test : np.ndarray
@@ -574,7 +571,7 @@ def evaluate_lbgnet_run(
     dict[str, Any]
         Dictionary with predicted redshifts and scalar CL scores.
     """
-    model = zfile.load_qnet_model(get_run_dir(model_index, run_name, backend="lbgnet") / "backend")
+    model = zfile.load_qnet_model(get_run_dir(model_dir, run_name, backend="lbgnet") / "backend")
     predictions = model.predict(X_test[:, :, None], verbose=0)
     scores, z_pred = compute_lbgnet_confidence(
         predictions=predictions,
@@ -605,7 +602,7 @@ def _resolve_metric_definition(metric_name: str) -> MetricDefinition:
 
 def plot_training_losses(
     pm: PlotManager,
-    model_index: int,
+    model_dir: Path | str,
     run_names: str | list[str],
     *,
     prefix: str = "",
@@ -635,7 +632,7 @@ def plot_training_losses(
         for run_name in run_names:
             color = colors[run_name]
             run_label = _format_run_label(run_name)
-            losses = load_training_losses(model_index, run_name)
+            losses = load_training_losses(model_dir, run_name)
             train_loss = losses["train_loss"]
             val_loss = losses["val_loss"]
             epochs = np.arange(1, len(train_loss) + 1)
@@ -667,7 +664,7 @@ def plot_training_losses(
 
 def plot_contrastive_diagnostics(
     pm: PlotManager,
-    model_index: int,
+    model_dir: Path | str,
     run_names: str | list[str],
     *,
     prefix: str = "",
@@ -722,7 +719,7 @@ def plot_contrastive_diagnostics(
             for run_name in run_names:
                 color = colors[run_name]
                 run_label = _format_run_label(run_name)
-                losses = load_training_losses(model_index, run_name)
+                losses = load_training_losses(model_dir, run_name)
                 train_key = f"train_{key}"
                 val_key = f"val_{key}"
                 if train_key not in losses:
@@ -763,7 +760,7 @@ def plot_contrastive_diagnostics(
 
 def plot_classifier_history(
     pm: PlotManager,
-    model_index: int,
+    model_dir: Path | str,
     run_names: str | list[str],
     *,
     prefix: str = "",
@@ -793,7 +790,7 @@ def plot_classifier_history(
         for run_name in run_names:
             color = colors[run_name]
             run_label = _format_run_label(run_name)
-            history = load_classifier_history(model_index, run_name)
+            history = load_classifier_history(model_dir, run_name)
             epochs = np.arange(1, len(history["loss"]) + 1)
             axes[0].plot(
                 epochs,
@@ -853,7 +850,8 @@ def plot_redshift_hexbin(
     *,
     net_label: str = "zlbg",
     run_name: str = "",
-    width: float = 0.1,
+    width: float,
+    scale_z_by_1pz: bool,
     prefix: str = "",
 ) -> None:
     """Plot a true-vs-predicted redshift hexbin with outlier/efficiency annotations.
@@ -875,7 +873,9 @@ def plot_redshift_hexbin(
     run_name : str
         Run name for the figure file name.
     width : float
-        Redshift tolerance for outlier rate calculation.
+        Redshift tolerance (or ell_z when *scale_z_by_1pz* is True).
+    scale_z_by_1pz : bool
+        If True, the per-object tolerance is ``width * (1 + z_true)``.
     prefix : str
         Optional figure name prefix.
     """
@@ -884,9 +884,9 @@ def plot_redshift_hexbin(
     n_lbg_sel = int(np.sum(selection & is_lbg))
 
     if n_lbg_sel > 0:
-        outlier_rate = (
-            np.sum(np.abs(z_true[selection & is_lbg] - z_pred[selection & is_lbg]) > width) / n_lbg_sel * 100.0
-        )
+        sel_lbg = selection & is_lbg
+        tol = width * (1.0 + z_true[sel_lbg]) if scale_z_by_1pz else width
+        outlier_rate = np.sum(np.abs(z_true[sel_lbg] - z_pred[sel_lbg]) > tol) / n_lbg_sel * 100.0
     else:
         outlier_rate = 0.0
 
@@ -896,6 +896,7 @@ def plot_redshift_hexbin(
         z_true=z_true,
         is_lbg=is_lbg,
         width=width,
+        scale_z_by_1pz=scale_z_by_1pz,
     )
     efficiency, purity = _dz_metrics["efficiency"], _dz_metrics["purity"]
 
@@ -911,23 +912,42 @@ def plot_redshift_hexbin(
             mincnt=1,
         )
         fig.colorbar(hb, ax=ax, label="N")
-        ax.plot([2.0, 4.5], [2.0, 4.5], color="cyan", linestyle="--", alpha=0.5, linewidth=1)
-        ax.plot(
-            [2.0 - width, 4.5 - width],
-            [2.0, 4.5],
-            color="cyan",
-            linestyle="--",
-            alpha=0.5,
-            linewidth=0.7,
-        )
-        ax.plot(
-            [2.0 + width, 4.5 + width],
-            [2.0, 4.5],
-            color="cyan",
-            linestyle="--",
-            alpha=0.5,
-            linewidth=0.7,
-        )
+        z_range = np.array([2.0, 4.5])
+        ax.plot(z_range, z_range, color="cyan", linestyle="--", alpha=0.5, linewidth=1)
+        if scale_z_by_1pz:
+            ax.plot(
+                z_range,
+                (1.0 + width) * z_range + width,
+                color="cyan",
+                linestyle="--",
+                alpha=0.5,
+                linewidth=0.7,
+            )
+            ax.plot(
+                z_range,
+                (1.0 - width) * z_range - width,
+                color="cyan",
+                linestyle="--",
+                alpha=0.5,
+                linewidth=0.7,
+            )
+        else:
+            ax.plot(
+                z_range,
+                z_range + width,
+                color="cyan",
+                linestyle="--",
+                alpha=0.5,
+                linewidth=0.7,
+            )
+            ax.plot(
+                z_range,
+                z_range - width,
+                color="cyan",
+                linestyle="--",
+                alpha=0.5,
+                linewidth=0.7,
+            )
         ax.set_xlim(2.0, 4.5)
         ax.set_ylim(2.0, 4.5)
         ax.set_xlabel("True redshift")
@@ -978,11 +998,11 @@ def plot_purity_efficiency_curves(
     z_pred: np.ndarray,
     z_true: np.ndarray,
     is_lbg: np.ndarray,
+    width,
+    scale_z_by_1pz,
     *,
     net_label: str = "zlbg",
     run_name: str = "",
-    width: float = 0.1,
-    n_thresholds: int = 5000,
     prefix: str = "",
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Plot purity/efficiency vs threshold and the ROC-like curve.
@@ -1007,8 +1027,8 @@ def plot_purity_efficiency_curves(
         Run name for the file name.
     width : float
         Redshift tolerance.
-    n_thresholds : int
-        Number of threshold steps.
+    scale_z_by_1pz : bool
+        If True, the per-object tolerance is ``width * (1 + z_pred)``.
     prefix : str
         Optional figure name prefix.
 
@@ -1017,7 +1037,7 @@ def plot_purity_efficiency_curves(
     tuple[pd.DataFrame, pd.DataFrame]
         Redshift-performance and contaminant-selection DataFrames.
     """
-    thresholds = np.linspace(0.0, 1.0 - 1e-5, n_thresholds)
+    thresholds = zdiag.score_thresholds(np.asarray(scores_classification), np.asarray(scores_redshift))
     df_dz, df_lbg = zdiag.build_purity_efficiency_frames(
         scores_classification=np.asarray(scores_classification),
         scores_redshift=np.asarray(scores_redshift),
@@ -1026,6 +1046,7 @@ def plot_purity_efficiency_curves(
         is_lbg=is_lbg,
         thresholds=thresholds,
         width=width,
+        scale_z_by_1pz=scale_z_by_1pz,
     )
 
     fig_name = f"{prefix}purity_efficiency_{run_name}" if prefix else f"purity_efficiency_{run_name}"
@@ -1085,16 +1106,6 @@ def plot_purity_efficiency_curves(
         axes[1].plot(
             df_dz_sorted["efficiency"],
             df_dz_sorted["purity"],
-            ha="right",
-            va="top",
-            fontsize=9,
-        )
-
-        df_dz_sorted = df_dz.sort_values("efficiency")
-        df_lbg_sorted = df_lbg.sort_values("efficiency")
-        axes[1].plot(
-            df_dz_sorted["efficiency"],
-            df_dz_sorted["purity"],
             color="cornflowerblue",
             label="Redshift performance",
             linewidth=2,
@@ -1125,7 +1136,7 @@ def plot_purity_efficiency_grid(
     run_curves: dict[str, dict[str, pd.DataFrame]],
     *,
     run_names: list[str] | None = None,
-    width: float = 0.1,
+    width: float,
     classification_threshold_label: str = "Classification score threshold",
     redshift_threshold_label: str = "Redshift score threshold",
     prefix: str = "",
@@ -1265,28 +1276,24 @@ def plot_data_composition(
 
 
 class ModelFigures:
-    """Convenience wrapper that ties a model index to a PlotManager."""
+    """Convenience wrapper that ties a model directory to a PlotManager."""
 
     def __init__(
         self,
-        model_index: int,
+        model_dir: Path | str,
         figures_dir: Path | str | None = None,
         overwrite: bool = True,
         show: bool = True,
     ) -> None:
-        self.model_index = model_index
-        self.model_root = zfile.get_model_root_directory(model_index)
-        assert self.model_root.exists(), f"Model root not found: {self.model_root}"
+        self.model_dir = Path(model_dir)
+        self.model_root = self.model_dir
+        assert self.model_root.exists(), f"Model directory not found: {self.model_root}"
 
         if figures_dir is None:
             figures_dir = self.model_root / "figures"
         self.pm = PlotManager(root=str(figures_dir), overwrite=overwrite, show=show)
 
-        logger.info(
-            "ModelFigures: model_index=%d, figures_dir=%s",
-            model_index,
-            self.pm.root,
-        )
+        logger.info("ModelFigures: model_dir=%s, figures_dir=%s", self.model_dir, self.pm.root)
 
     @property
     def available_zlbg_runs(self) -> list[str]:
@@ -1312,7 +1319,7 @@ class ModelFigures:
         run_names : str | list[str]
             Single run name or list of run names to overlay.
         """
-        plot_training_losses(self.pm, self.model_index, run_names, **kwargs)
+        plot_training_losses(self.pm, self.model_dir, run_names, **kwargs)
 
     def plot_contrastive_diagnostics(self, run_names: str | list[str], **kwargs: Any) -> None:
         """Generate contrastive batch-composition diagnostics figure.
@@ -1322,7 +1329,7 @@ class ModelFigures:
         run_names : str | list[str]
             Single run name or list of run names to overlay.
         """
-        plot_contrastive_diagnostics(self.pm, self.model_index, run_names, **kwargs)
+        plot_contrastive_diagnostics(self.pm, self.model_dir, run_names, **kwargs)
 
     def plot_classifier_history(self, run_names: str | list[str], **kwargs: Any) -> None:
         """Generate classifier history figure.
@@ -1332,11 +1339,11 @@ class ModelFigures:
         run_names : str | list[str]
             Single run name or list of run names to overlay.
         """
-        plot_classifier_history(self.pm, self.model_index, run_names, **kwargs)
+        plot_classifier_history(self.pm, self.model_dir, run_names, **kwargs)
 
     def plot_data_composition(self, run_name: str, **kwargs: Any) -> None:
         """Generate data composition bar chart for a run."""
-        info = load_data_info(self.model_index, run_name)
+        info = load_data_info(self.model_dir, run_name)
         plot_data_composition(self.pm, info, run_name=run_name, **kwargs)
 
     def plot_redshift_hexbin(

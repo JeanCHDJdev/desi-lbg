@@ -78,6 +78,8 @@ def plot_pca_comparison(
     z_train_ori_lbg=None,
     z_train_lbg=None,
     n_augs=1,
+    xbds=(-50, 50),
+    ybds=(-50, 50),
 ):
     """
     Plot PCA comparison between original and augmented spectra.
@@ -131,7 +133,12 @@ def plot_pca_comparison(
     plt.ylabel(f"PCA {coeffs[1]}", fontsize=14)
     plt.title("PCA space (colored by redshift)", fontsize=16)
     plt.grid(alpha=0.4)
-    plt.tight_layout()
+    if xbds is not None:
+        plt.xlim(xbds)
+    if ybds is not None:
+        plt.ylim(ybds)
+    if xbds is not None or ybds is not None:
+        print("Setting axis limits.")
     plt.show()
 
 
@@ -216,6 +223,7 @@ def eval_purity_efficiency_z(
     z_true: np.ndarray,
     is_lbg: np.ndarray,
     width: float = 0.1,
+    scale_z_by_1pz: bool = False,
 ) -> dict[str, int | float]:
     """Evaluate redshift-based purity and efficiency.
 
@@ -233,7 +241,10 @@ def eval_purity_efficiency_z(
     is_lbg : np.ndarray
         Boolean mask for LBG-like objects.
     width : float
-        Redshift tolerance.
+        Redshift tolerance (or ell_z when *scale_z_by_1pz* is True).
+    scale_z_by_1pz : bool
+        If True, the per-object tolerance is ``width * (1 + z_true)``,
+        matching the physical velocity convention used by Redrock priors.
 
     Returns
     -------
@@ -245,7 +256,8 @@ def eval_purity_efficiency_z(
     n_selected = int(np.sum(sel_cl))
     n_total = int(np.sum(is_lbg))
     n_lbg_selected = int(np.sum(sel_cl & is_lbg))
-    k = int(np.sum((np.abs(z_true - z_pred) <= width) & is_lbg & sel_cl))
+    tol = width * (1.0 + np.asarray(z_true, dtype=float)) if scale_z_by_1pz else width
+    k = int(np.sum((np.abs(z_true - z_pred) <= tol) & is_lbg & sel_cl))
 
     efficiency = (k / n_total * 100.0) if n_total > 0 else 100.0
     purity = (k / n_selected * 100.0) if n_selected > 0 else 100.0
@@ -298,6 +310,23 @@ def eval_purity_efficiency_lbg(
     }
 
 
+def score_thresholds(*score_arrays: np.ndarray) -> np.ndarray:
+    """Return sorted unique score values, e.g. the only points where curves change.
+
+    Parameters
+    ----------
+    *score_arrays : np.ndarray
+        One or more score arrays. All values are pooled before deduplication.
+
+    Returns
+    -------
+    np.ndarray
+        Sorted unique values from all input arrays.
+    """
+    combined = np.concatenate([np.asarray(s).ravel() for s in score_arrays])
+    return np.unique(combined)
+
+
 def build_purity_efficiency_frames(
     scores_classification: np.ndarray,
     scores_redshift: np.ndarray,
@@ -305,7 +334,8 @@ def build_purity_efficiency_frames(
     z_true: np.ndarray,
     is_lbg: np.ndarray,
     thresholds: np.ndarray,
-    width: float = 0.1,
+    width: float,
+    scale_z_by_1pz: bool,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Build redshift and contaminant purity-efficiency curves over thresholds.
 
@@ -324,7 +354,9 @@ def build_purity_efficiency_frames(
     thresholds : np.ndarray
         Threshold grid used to evaluate the curves.
     width : float, optional
-        Redshift tolerance used for the redshift-performance metric.
+        Redshift tolerance (or ell_z when *scale_z_by_1pz* is True).
+    scale_z_by_1pz : bool, optional
+        If True, the per-object tolerance is ``width * (1 + z_true)``.
 
     Returns
     -------
@@ -340,7 +372,14 @@ def build_purity_efficiency_frames(
         selected_classification = scores_classification > threshold
         selected_redshift = scores_redshift > threshold
 
-        dz = eval_purity_efficiency_z(selected_redshift, z_pred=z_best, z_true=z_true, is_lbg=is_lbg, width=width)
+        dz = eval_purity_efficiency_z(
+            selected_redshift,
+            z_pred=z_best,
+            z_true=z_true,
+            is_lbg=is_lbg,
+            width=width,
+            scale_z_by_1pz=scale_z_by_1pz,
+        )
         lbg = eval_purity_efficiency_lbg(selected_classification, is_lbg)
 
         row_dz: dict[str, float] = {
@@ -363,6 +402,81 @@ def build_purity_efficiency_frames(
     return df_dz, df_lbg
 
 
+def purity_efficiency_curve(
+    frame: pd.DataFrame,
+    *,
+    x_column: str = "efficiency",
+    y_column: str = "purity",
+) -> pd.DataFrame:
+    """Return a deduplicated purity-efficiency envelope.
+
+    Multiple score thresholds can yield the same efficiency (same number of
+    true-positives) while achieving different purity levels (different numbers
+    of contaminants selected).  For each unique efficiency value we keep the
+    row with the *highest* purity — i.e. the most selective threshold that
+    achieves that efficiency. This avoids the zigzag artefact that arises when
+    an arbitrary duplicate is kept and the next step shows a spurious purity
+    increase.
+
+    Note
+    ----
+    This function only resolves duplicates at fixed ``x_column``. It is not a
+    full 2D Pareto-dominance filter across all points.
+
+    Parameters
+    ----------
+    frame : pandas.DataFrame
+        Output of :func:`build_purity_efficiency_frames`.
+    x_column : str
+        Column to use as the x-axis (default ``"efficiency"``).
+    y_column : str
+        Column to use as the y-axis (default ``"purity"``).
+
+    Returns
+    -------
+    pandas.DataFrame
+        Sorted envelope with columns ``["cl_th", x_column, y_column]``,
+        one row per unique ``x_column`` value.
+    """
+    return (
+        frame.loc[:, ["cl_th", x_column, y_column]]
+        .groupby(x_column, as_index=False)
+        .agg(**{y_column: (y_column, "max"), "cl_th": ("cl_th", "max")})
+        .sort_values(x_column)
+        .reset_index(drop=True)
+    )
+
+
+def auc_from_curve(
+    curve: pd.DataFrame,
+    *,
+    x_column: str = "efficiency",
+    y_column: str = "purity",
+) -> float:
+    """Compute the AUC of a purity-efficiency curve in fractional units.
+
+    Parameters
+    ----------
+    curve : pandas.DataFrame
+        A deduplicated curve DataFrame, e.g. from :func:`purity_efficiency_curve`.
+    x_column : str
+        Column to integrate along (default ``"efficiency"``).
+    y_column : str
+        Column to integrate (default ``"purity"``).
+
+    Returns
+    -------
+    float
+        Trapezoidal AUC in [0, 1].
+    """
+    return float(
+        np.trapz(
+            curve[y_column].to_numpy() / 100.0,
+            curve[x_column].to_numpy() / 100.0,
+        )
+    )
+
+
 def eval_joint_purity_efficiency(
     selected: np.ndarray,
     z_pred: np.ndarray,
@@ -370,6 +484,7 @@ def eval_joint_purity_efficiency(
     is_lbg: np.ndarray,
     *,
     width: float = 0.1,
+    scale_z_by_1pz: bool = False,
     extra_success: np.ndarray | None = None,
 ) -> dict[str, int | float]:
     """Evaluate a joint selection + redshift success criterion.
@@ -389,7 +504,8 @@ def eval_joint_purity_efficiency(
     if not (selected.shape == z_pred.shape == z_true.shape == is_lbg.shape):
         raise ValueError("selected, z_pred, z_true, and is_lbg must share the same shape")
 
-    success_mask = selected & is_lbg & (np.abs(z_true - z_pred) <= width)
+    tol = width * (1.0 + z_true) if scale_z_by_1pz else width
+    success_mask = selected & is_lbg & (np.abs(z_true - z_pred) <= tol)
 
     if extra_success is not None:
         extra_success = np.asarray(extra_success, dtype=bool)
@@ -426,6 +542,7 @@ def build_joint_purity_efficiency_frame(
     thresholds: np.ndarray,
     *,
     width: float = 0.1,
+    scale_z_by_1pz: bool = False,
     extra_success: np.ndarray | None = None,
 ) -> pd.DataFrame:
     """Build a joint purity-efficiency curve over a shared threshold grid.
@@ -445,7 +562,9 @@ def build_joint_purity_efficiency_frame(
     thresholds : np.ndarray
         Threshold grid applied to both score arrays.
     width : float, optional
-        Redshift tolerance used to define a successful prediction.
+        Redshift tolerance (or ell_z when *scale_z_by_1pz* is True).
+    scale_z_by_1pz : bool, optional
+        If True, the per-object tolerance is ``width * (1 + z_true)``.
     extra_success : np.ndarray | None, optional
         Optional boolean mask applied on top of the redshift success criterion.
         This is useful for downstream checks such as successful Redrock fits.
@@ -482,6 +601,7 @@ def build_joint_purity_efficiency_frame(
             z_true=z_true,
             is_lbg=is_lbg,
             width=width,
+            scale_z_by_1pz=scale_z_by_1pz,
             extra_success=extra_success,
         )
         results.append(
@@ -498,6 +618,55 @@ def build_joint_purity_efficiency_frame(
         )
 
     return pd.DataFrame(results).sort_values("efficiency", ascending=False)
+
+
+def summarize_binned_relation(
+    x: np.ndarray,
+    y: np.ndarray,
+    mask: np.ndarray,
+    edges: np.ndarray,
+    min_count: int = 8,
+) -> pd.DataFrame:
+    """Summarize the conditional distribution of y in bins of x."""
+    x_sel = np.asarray(x)[mask]
+    y_sel = np.asarray(y)[mask]
+    rows = []
+
+    for left, right in zip(edges[:-1], edges[1:]):
+        if np.isclose(right, edges[-1]):
+            in_bin = (x_sel >= left) & (x_sel <= right)
+        else:
+            in_bin = (x_sel >= left) & (x_sel < right)
+
+        if int(np.sum(in_bin)) < min_count:
+            continue
+
+        y_bin = y_sel[in_bin]
+        rows.append(
+            {
+                "x_center": 0.5 * (left + right),
+                "y_median": float(np.median(y_bin)),
+                "y_lo": float(np.percentile(y_bin, 16)),
+                "y_hi": float(np.percentile(y_bin, 84)),
+                "count": int(y_bin.size),
+            }
+        )
+
+    return pd.DataFrame(rows)
+
+
+def corrcoeff(x, y):
+    x = np.asarray(x)
+    y = np.asarray(y)
+    if x.size < 2 or y.size < 2:
+        return np.nan
+    if np.allclose(x, x[0]) or np.allclose(y, y[0]):
+        return np.nan
+    return float(np.corrcoef(x, y)[0, 1])
+
+
+def format_corr(value):
+    return "NaN" if not np.isfinite(value) else f"{value:.3f}"
 
 
 def _wilson_ci_row(

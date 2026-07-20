@@ -53,61 +53,61 @@ METRIC_DEFINITIONS: dict[str, MetricDefinition] = {
         "bad": CONTAMINANT_TYPES,
         "score_mode": "grouped_fraction",
     },
-    "default_max_times_inverse_max": {
-        "good": LBG_LIKE_TYPES,
-        "bad": CONTAMINANT_TYPES,
-        "score_mode": "max_times_inverse_max",
-    },
-    "exclude_lbg": {
-        "good": ("LBGEA", "LAE"),
-        "bad": ("LBG",) + CONTAMINANT_TYPES,
-        "score_mode": "max_times_inverse_max",
-    },
-    "no_lbg": {
-        "good": ("LBGEA", "LAE"),
-        "bad": CONTAMINANT_TYPES,
-        "score_mode": "max_times_inverse_max",
-    },
-    "default_max_minus_max": {
-        "good": LBG_LIKE_TYPES,
-        "bad": CONTAMINANT_TYPES,
-        "score_mode": "max_minus_max",
-    },
-    "exclude_lbg_max_minus_max": {
-        "good": ("LBGEA", "LAE"),
-        "bad": ("LBG",) + CONTAMINANT_TYPES,
-        "score_mode": "max_minus_max",
-    },
-    "no_lbg_max_minus_max": {
-        "good": ("LBGEA", "LAE"),
-        "bad": CONTAMINANT_TYPES,
-        "score_mode": "max_minus_max",
-    },
-    "default_grouped_fraction": {
-        "good": LBG_LIKE_TYPES,
-        "bad": CONTAMINANT_TYPES,
-        "score_mode": "grouped_fraction",
-    },
-    "exclude_lbg_grouped_fraction": {
-        "good": ("LBGEA", "LAE"),
-        "bad": ("LBG",) + CONTAMINANT_TYPES,
-        "score_mode": "grouped_fraction",
-    },
-    "no_lbg_grouped_fraction": {
-        "good": ("LBGEA", "LAE"),
-        "bad": CONTAMINANT_TYPES,
-        "score_mode": "grouped_fraction",
-    },
-    "sum_good_minus_max_bad": {
-        "good": LBG_LIKE_TYPES,
-        "bad": CONTAMINANT_TYPES,
-        "score_mode": "sum_minus_max",
-    },
-    "logsumexp_margin": {
-        "good": LBG_LIKE_TYPES,
-        "bad": CONTAMINANT_TYPES,
-        "score_mode": "logsumexp_margin",
-    },
+    # "default_max_times_inverse_max": {
+    #    "good": LBG_LIKE_TYPES,
+    #    "bad": CONTAMINANT_TYPES,
+    #    "score_mode": "max_times_inverse_max",
+    # },
+    # "exclude_lbg": {
+    #    "good": ("LBGEA", "LAE"),
+    #    "bad": ("LBG",) + CONTAMINANT_TYPES,
+    #    "score_mode": "max_times_inverse_max",
+    # },
+    # "no_lbg": {
+    #    "good": ("LBGEA", "LAE"),
+    #    "bad": CONTAMINANT_TYPES,
+    #    "score_mode": "max_times_inverse_max",
+    # },
+    # "default_max_minus_max": {
+    #    "good": LBG_LIKE_TYPES,
+    #    "bad": CONTAMINANT_TYPES,
+    #    "score_mode": "max_minus_max",
+    # },
+    # "exclude_lbg_max_minus_max": {
+    #    "good": ("LBGEA", "LAE"),
+    #    "bad": ("LBG",) + CONTAMINANT_TYPES,
+    #    "score_mode": "max_minus_max",
+    # },
+    # "no_lbg_max_minus_max": {
+    #    "good": ("LBGEA", "LAE"),
+    #    "bad": CONTAMINANT_TYPES,
+    #    "score_mode": "max_minus_max",
+    # },
+    # "default_grouped_fraction": {
+    #    "good": LBG_LIKE_TYPES,
+    #    "bad": CONTAMINANT_TYPES,
+    #    "score_mode": "grouped_fraction",
+    # },
+    # "exclude_lbg_grouped_fraction": {
+    #    "good": ("LBGEA", "LAE"),
+    #    "bad": ("LBG",) + CONTAMINANT_TYPES,
+    #    "score_mode": "grouped_fraction",
+    # },
+    # "no_lbg_grouped_fraction": {
+    #    "good": ("LBGEA", "LAE"),
+    #    "bad": CONTAMINANT_TYPES,
+    #    "score_mode": "grouped_fraction",
+    # },
+    # "sum_good_minus_max_bad": {
+    #    "good": LBG_LIKE_TYPES,
+    #    "bad": CONTAMINANT_TYPES,
+    #    "score_mode": "sum_minus_max",
+    # },
+    # "logsumexp_margin": {
+    #    "good": LBG_LIKE_TYPES,
+    #    "bad": CONTAMINANT_TYPES,
+    #    "score_mode": "logsumexp_margin",
+    # },
 }
 
 DEFAULT_KNN_CONFIG: dict[str, object] = {
@@ -149,6 +149,7 @@ DEFAULT_ZLBG_CONFIG: dict[str, object] = {
     "early_stopping_patience": 10,
     "balanced_batches": True,
     "balanced_n_zbins": 10,
+    "scale_z_by_1pz": True,
 }
 
 DEFAULT_QUASARNET_CONFIG: dict[str, object] = {
@@ -212,6 +213,60 @@ DEFAULT_SHARED_TRAINING_CONFIGS: dict[str, dict[str, object]] = {
         "mimic_vi_use_unique_tids": False,
         "merge_val_with_train": False,
         "random_state": 2048,
+    },
+}
+
+# Template written to stdout by ``python scripts/train.py --print-template``.
+# Copy to <model_dir>/training_config.yaml and customise before training.
+DEFAULT_TRAINING_CONFIG_TEMPLATE: dict = {
+    "zlbg": {
+        "temperature": 0.3,
+        "seed": 74,
+        "reg_conv": 0.0,
+        "proj_dim": 128,
+        "epochs": 30,
+        "batch_size": 512,
+        "learning_rate": 1e-3,
+        "early_stopping_patience": 10,
+        "balanced_batches": True,
+        "balanced_n_zbins": 10,
+        "sigma_z": 0.025,
+        "scale_z_by_1pz": True,
+        "relationships": [
+            ["LBG", "LAE", 0.5],
+            ["LBG", "LBGEA", 0.5],
+            ["LAE", "LBGEA", 0.5],
+        ],
+        "classifier": {
+            "epochs": 30,
+            "batch_size": 512,
+            "learning_rate": 1e-3,
+            "early_stopping_patience": 10,
+            "hidden_dims": [128, 64],
+            "dropout": 0.3,
+            "l2": 1e-4,
+            "class_weight_strategy": "inverse_freq",
+            "class_weight_cap": 10.0,
+            "embed_layer": "repr",
+            "loss_type": "cross_entropy",
+            "focal_gamma": 2.0,
+        },
+        "knn": {
+            "n_neighbors": 50,
+            "weights": "distance",
+            "metric": "cosine",
+            "algorithm": "auto",
+            "leaf_size": 30,
+            "p": 2,
+            "embed_layer": "repr",
+        },
+    },
+    "quasarnet": {
+        "nb_boxes": 40,
+        "epochs": 30,
+        "batch_size": 64,
+        "early_stopping_patience": 10,
+        "seed": 123,
     },
 }
 

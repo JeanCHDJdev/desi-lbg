@@ -311,7 +311,7 @@ class LBGIngestor:
         ivar_out = ivar_out * (rms**2)
         return X_out, np.where(nonzero_weights)[0], ivar_out
 
-    def read_data_desi(self, filename, truth=None, z_lim=2.1, verbose=False):
+    def read_data_desi(self, filename, truth=None, verbose=False):
 
         X, w, ivar = self.load_desi_coadd(filename)
         with fitsio.FITS(filename) as h:
@@ -594,6 +594,8 @@ class LBGIngestor:
 
         objclass_upper = np.char.upper(objclass)
         mapped_classes = np.array([self.map_to_spectra_class.get(cls, "UNKNOWN").upper() for cls in objclass_upper])
+
+        ## VI mask for z_conf >= 2.5
         mask_z_conf = z_conf >= 2.5
 
         labels = self.spectra_types
@@ -726,7 +728,7 @@ class LBGIngestor:
         for i, g in enumerate(self.spectra_types):
             print(f"number of {g}s: ", np.sum((Y[:, i] == 1)))
 
-    def request_sample(self, sample="VI", depths=None, subsets=None):
+    def request_sample(self, sample="VI", depths=None, subsets=None, return_paths: bool = False):
         """
         Request a specific sample from the datasets.
         Available samples are:
@@ -749,6 +751,26 @@ class LBGIngestor:
             Optional deep-fuji subset selection for ``sample="VI"``. Supported only
             for single-depth ``120min`` or ``60min`` requests. If omitted, all
             available subsets for the requested VI depth are used.
+        return_paths : bool, optional
+            If True, return the list of coadd FITS file paths that would be read
+            for this sample instead of loading spectra.  Useful for building
+            TID→(RA, DEC) maps via ``zfile.collect_tid_radec``.
+            Not supported for ``sample="Sim LBG"``.  Default: False.
+
+        Returns
+        -------
+        list[str]
+            (only when ``return_paths=True``) Coadd FITS paths for this sample.
+        tids : numpy.ndarray
+            Array of target IDs for the requested sample.
+        X : numpy.ndarray
+            Array of rebinned and renormalized spectra for the requested sample.
+        Y : numpy.ndarray
+            One-hot encoded label matrix for the requested sample.
+        z : numpy.ndarray
+            Array of redshifts for the requested sample.
+        ivar : numpy.ndarray
+            Array of inverse variances for the requested sample.
         """
         avb_samples = ["VI", "ELG", "QSO", "t26_SUPRIME", "XMM"]
         if sample not in avb_samples and "Sim LBG" not in sample:
@@ -842,10 +864,12 @@ class LBGIngestor:
             # Warning : definition of redshifts is a bit different here
             prefix = "/global/cfs/cdirs/desi/users/raichoor/laelbg/loa/healpix/tertiary26-thru20230416-loa/coadd-"
             suffix = ".fits"
-            truth = self.data_root / "t26_lbg_suprime_VI.fits"
+            truth = self.data_root / "t26_lbg_suprime_VI_v2.fits"
 
             pixel_list = [27245, 27247, 27256, 27257, 27258, 27259, 27344]
 
+            if return_paths:
+                return [prefix + str(px) + suffix for px in pixel_list]
             return self.read_pixels_desi(prefix, suffix, pixel_list, truth)
 
         elif sample == "XMM":
@@ -858,6 +882,8 @@ class LBGIngestor:
 
             pixel_list = [17677, 17679, 17682, 17686, 17688, 17689, 17690, 17691]
 
+            if return_paths:
+                return [prefix + str(px) + suffix for px in pixel_list]
             return self.read_pixels_desi(prefix, suffix, pixel_list, truth)
 
         elif sample == "ELG":
@@ -934,6 +960,8 @@ class LBGIngestor:
                     truth_list.append(self.data_root / "VI_QSO_for_CNN_LBG.fits")
 
         elif "Sim LBG" in sample:
+            if return_paths:
+                raise NotImplementedError("return_paths is not supported for sample='Sim LBG'")
             if "all" in sample:
                 sample = "even odd"
             pixel_list = [0, 1, 2, 3]
@@ -965,6 +993,8 @@ class LBGIngestor:
                 np.ones_like(z),
             )  # dummy ivar since we dont have it for the simulated LBGs
 
+        if return_paths:
+            return [pfx + str(p) + sfx for pfx, sfx in zip(prefix_list, suffix_list) for p in range(10)]
         return self.read_tiles_desi(prefix_list, suffix_list, truth_list)
 
     @staticmethod
@@ -1042,8 +1072,13 @@ class LBGIngestor:
         sigma_clip_level=None,
         blend_window=300,
         method: str = "legacy",
-        return_ivar: bool = False,
         blue_cut_aug: float | None = None,
+        ivar_spike_clip: float | None = None,
+        ivar_spike_smooth_window: float = 200.0,
+        ivar_spike_replacement_half_width: float = 5.0,
+        ivar_spike_max_width: float | None = None,
+        camera_overlap_windows: list[tuple[float, float]] | None = None,
+        redshift_delta_augmentation: float | None = None,
     ):
         """
         Augment the dataset by shifting the redshift of LBG spectra and completing
@@ -1052,8 +1087,7 @@ class LBGIngestor:
         The ``method`` argument selects between augmentation backends:
 
         - ``"legacy"`` (default): the original window-based augmentation kept for
-          backward compatibility. ``ivar``, ``return_ivar``, and ``blue_cut_aug``
-          are ignored.
+          backward compatibility. ``ivar`` and ``blue_cut_aug`` are ignored.
         - ``"ivar"``: ivar-aware augmentation. The shifted observed flux is
           kept untouched (it already carries the right detector noise); the
           template-fill region receives Gaussian noise with std
@@ -1065,9 +1099,28 @@ class LBGIngestor:
           (``blue_cut_aug``, in Angstroms) zeros source flux+ivar below that
           wavelength before shifting.
 
-        When ``return_ivar=True`` the call returns the per-row ivar array as a
-        seventh element of the tuple. The default 6-tuple return is preserved
-        for backward compatibility.
+        Both methods return an 8-tuple
+        ``(X, Y, z, tids, is_aug, depth, ivar, X_orig)``.
+        For the legacy method ``ivar`` and ``X_orig`` are filled with NaN.
+
+        ``ivar_spike_clip``, if set, enables per-spectrum spike suppression
+        before augmentation (ivar method only): narrow local minima in the ivar
+        curve (pixels that are anomalously noisy relative to their neighbours)
+        are detected and their flux is replaced with Gaussian noise drawn from
+        the local background ivar level. ``ivar_spike_smooth_window`` controls
+        the median-filter width (Angstroms) used to estimate that background.
+
+        ``camera_overlap_windows``, if set, unconditionally masks the supplied
+        wavelength windows (list of (lo_Å, hi_Å) tuples) with continuum-
+        connected Gaussian noise using the same fill procedure as spike
+        suppression.  Intended for DESI camera-overlap bands where the ivar is
+        unreliable regardless of per-pixel ratio.  Applied after spike clipping
+        (ivar method only).
+
+        ``redshift_delta_augmentation``, if set, constrains each augmented spectrum to a
+        redshift drawn from a local window [z_orig − delta, z_orig + delta]
+        clamped to ``redshift_range``.  When ``None`` (default) the target
+        redshift is drawn uniformly from the full ``redshift_range``.
 
         Parameters
         ----------
@@ -1136,7 +1189,12 @@ class LBGIngestor:
                 sigma_clip_level=sigma_clip_level,
                 blend_window=blend_window,
                 blue_cut_aug=blue_cut_aug,
-                return_ivar=return_ivar,
+                ivar_spike_clip=ivar_spike_clip,
+                ivar_spike_smooth_window=ivar_spike_smooth_window,
+                ivar_spike_replacement_half_width=ivar_spike_replacement_half_width,
+                ivar_spike_max_width=ivar_spike_max_width,
+                camera_overlap_windows=camera_overlap_windows,
+                redshift_delta_augmentation=redshift_delta_augmentation,
             )
         elif method == "legacy":
             return self._augment_dataset_legacy(
@@ -1154,8 +1212,8 @@ class LBGIngestor:
                 shuffle=shuffle,
                 do_zscore=do_zscore,
                 sigma_clip_level=sigma_clip_level,
-                return_ivar=return_ivar,
                 blend_window=blend_window,
+                redshift_delta_augmentation=redshift_delta_augmentation,
             )
 
     def _augment_dataset_legacy(
@@ -1174,19 +1232,13 @@ class LBGIngestor:
         shuffle,
         do_zscore,
         sigma_clip_level,
-        return_ivar,
         blend_window,
+        redshift_delta_augmentation=None,
     ):
         if n_augment == 1:
-            ## z-score dataset if needed
-            if do_zscore:
-                X_zs = self.zscore_spectra(X, sigma_clip_level=sigma_clip_level)
-            else:
-                X_zs = X
-            base = (X_zs, Y, z, tids, np.zeros(len(tids), dtype=bool), depth)
-            if return_ivar:
-                return (*base, ivar)
-            return base
+            X_zs = self.zscore_spectra(X, sigma_clip_level=sigma_clip_level) if do_zscore else X
+            ivar_nan = np.full_like(X_zs, np.nan)
+            return X_zs, Y, z, tids, np.zeros(len(tids), dtype=bool), depth, ivar_nan, X_zs.copy()
 
         #### here we do the data augmentation in redshift. The data augmentation is already done in noise / photometry by subsampling
         # exposures. Our goal here is to shift the local redshift of sources and complete the spectrum to match the wavelength coverage
@@ -1223,7 +1275,14 @@ class LBGIngestor:
         X_lbg_aug = np.zeros((len(tids_no_contam) * n_augment, X.shape[1]))
         z_lbg_aug = np.zeros(len(tids_no_contam) * n_augment, dtype=float)
 
-        z_draw = self.rng.uniform(redshift_range[0], redshift_range[1], size=len(tids_no_contam) * (n_augment))
+        if redshift_delta_augmentation is not None:
+            z_lo = np.clip(z_no_contam - redshift_delta_augmentation, redshift_range[0], redshift_range[1])
+            z_hi = np.clip(z_no_contam + redshift_delta_augmentation, redshift_range[0], redshift_range[1])
+            z_draw = np.concatenate(
+                [self.rng.uniform(z_lo[i], z_hi[i], size=n_augment) for i in range(len(tids_no_contam))]
+            )
+        else:
+            z_draw = self.rng.uniform(redshift_range[0], redshift_range[1], size=len(tids_no_contam) * n_augment)
 
         # tags and ids are kept on augmented spectra
         Y_lbg_aug = np.repeat(Y_no_contam, n_augment, axis=0)
@@ -1300,10 +1359,8 @@ class LBGIngestor:
             tids_final = tids_final[shuffler]
             depths_final = depths_final[shuffler]
 
-        if return_ivar:
-            raise ValueError("return_ivar=True is only supported for method='ivar'.")
-
-        return X_final, Y_final, z_final, tids_final, is_augmented_final, depths_final
+        ivar_nan = np.full_like(X_final, np.nan)
+        return X_final, Y_final, z_final, tids_final, is_augmented_final, depths_final, ivar_nan, X_final.copy()
 
     def _augment_redshift_legacy(
         self,
@@ -1470,7 +1527,7 @@ class LBGIngestor:
         template = np.interp(wave, wl_template * (1.0 + z_new), spec_template, left=0.0, right=0.0)
 
         # Build seam masks: a blue seam exists if there is any template-only
-        # region below blue_edge; a red seam if there is any above red_edge.
+        # below blue_edge; a red seam if there is any above red_edge.
         seams = []
         if blue_edge > wave[0]:
             lo, hi = blue_edge, blue_edge + blend_window
@@ -1526,6 +1583,244 @@ class LBGIngestor:
 
         return new_flux, ivar_orig.copy()
 
+    def _fill_pixel_mask(
+        self,
+        flux: np.ndarray,
+        ivar: np.ndarray,
+        ivar_smooth: np.ndarray,
+        mask: np.ndarray,
+        edge_px: int,
+    ) -> None:
+        """Fill contiguous masked runs with continuum-connected Gaussian noise.
+
+        For each labeled run in *mask*:
+
+        1. Estimate a linear flux baseline from ``edge_px``-wide bands just
+           outside each run edge.
+        2. Draw ``N(0, 1/sqrt(ivar_smooth))`` noise and add it to the baseline.
+        3. Write the result into *flux* and set *ivar* to ``ivar_smooth`` within
+           the run.
+
+        Modifies *flux* and *ivar* in place.
+
+        Parameters
+        ----------
+        flux, ivar : np.ndarray, shape (nwave,)
+        ivar_smooth : np.ndarray, shape (nwave,)
+            Background ivar used as the noise level and written to *ivar* inside
+            each run.
+        mask : np.ndarray of bool, shape (nwave,)
+        edge_px : int
+            Width of the averaging band used to estimate the continuum at each
+            run edge.
+        """
+        from scipy.ndimage import label
+
+        if not mask.any():
+            return
+
+        n = len(flux)
+        labeled, n_runs = label(mask)
+        for rid in range(1, n_runs + 1):
+            win = np.where(labeled == rid)[0]
+            lo, hi = int(win[0]), int(win[-1])
+            win_len = hi - lo + 1
+
+            left_start = max(0, lo - edge_px)
+            left_val = (
+                float(np.mean(flux[left_start:lo])) if lo > 0 else float(np.mean(flux[hi + 1 : hi + 1 + edge_px]))
+            )
+            right_end = min(n, hi + 1 + edge_px)
+            right_val = float(np.mean(flux[hi + 1 : right_end])) if hi < n - 1 else left_val
+
+            baseline = np.linspace(left_val, right_val, win_len)
+            _ivar_win = ivar_smooth[lo : hi + 1]
+            sigma = np.where(
+                _ivar_win > 0.0,
+                1.0 / np.sqrt(np.where(_ivar_win > 0.0, _ivar_win, 1.0)),
+                0.0,
+            )
+            flux[lo : hi + 1] = baseline + self.rng.normal(0.0, 1.0, size=win_len) * sigma
+            ivar[lo : hi + 1] = _ivar_win
+
+    def _mask_wavelength_windows(
+        self,
+        flux: np.ndarray,
+        ivar: np.ndarray,
+        ivar_smooth: np.ndarray,
+        windows: list[tuple[float, float]],
+        edge_px: int,
+    ) -> None:
+        """Replace fixed wavelength windows with continuum-connected Gaussian noise.
+
+        Builds a pixel mask from *windows* then delegates to
+        :meth:`_fill_pixel_mask`.  Modifies *flux* and *ivar* in place.
+
+        Parameters
+        ----------
+        flux, ivar : np.ndarray, shape (nwave,)
+        ivar_smooth : np.ndarray, shape (nwave,)
+        windows : list of (lo_Å, hi_Å)
+        edge_px : int
+        """
+        n = len(flux)
+        mask = np.zeros(n, dtype=bool)
+        for lo_ang, hi_ang in windows:
+            lo_px = int(np.searchsorted(self.wave, lo_ang))
+            hi_px = int(np.searchsorted(self.wave, hi_ang, side="right")) - 1
+            hi_px = min(hi_px, n - 1)
+            if lo_px <= hi_px:
+                mask[lo_px : hi_px + 1] = True
+        self._fill_pixel_mask(flux, ivar, ivar_smooth, mask, edge_px=edge_px)
+
+    def _clip_ivar_spikes(
+        self,
+        flux: np.ndarray,
+        ivar: np.ndarray,
+        ivar_smooth: np.ndarray,
+        spike_threshold: float,
+        half_px: int,
+        max_spike_px: int | None = None,
+    ) -> None:
+        """Detect ivar spikes, expand flagged runs, and fill with Gaussian noise.
+
+        Flags pixels where ``ivar_smooth / ivar > spike_threshold``, expands
+        each contiguous run by ``±half_px``, then delegates filling to
+        :meth:`_fill_pixel_mask`.  Modifies *flux* and *ivar* in place.
+
+        Parameters
+        ----------
+        flux, ivar : np.ndarray, shape (nwave,)
+        ivar_smooth : np.ndarray, shape (nwave,)
+            Pre-computed median-filtered ivar background.
+        spike_threshold : float
+            Ratio ``ivar_smooth / ivar`` above which a pixel is flagged.
+        half_px : int
+            Expansion half-width (pixels) around each flagged run; also used
+            as the edge averaging band for baseline estimation.
+        max_spike_px : int | None
+            Optional width gate: discard flagged runs wider than this many
+            pixels before expansion.  ``None`` disables the gate.
+        """
+        from scipy.ndimage import label
+
+        ratio_flag = ivar_smooth > spike_threshold * ivar
+        if not ratio_flag.any():
+            return
+
+        if max_spike_px is not None:
+            labeled, n_feat = label(ratio_flag)
+            spike = np.zeros(len(flux), dtype=bool)
+            for rid in range(1, n_feat + 1):
+                region = labeled == rid
+                if int(region.sum()) <= max_spike_px:
+                    spike |= region
+        else:
+            spike = ratio_flag
+
+        if not spike.any():
+            return
+
+        n = len(flux)
+        labeled_spike, n_runs = label(spike)
+        replacement_mask = np.zeros(n, dtype=bool)
+        for rid in range(1, n_runs + 1):
+            idxs = np.where(labeled_spike == rid)[0]
+            lo = max(0, int(idxs[0]) - half_px)
+            hi = min(n - 1, int(idxs[-1]) + half_px)
+            replacement_mask[lo : hi + 1] = True
+
+        self._fill_pixel_mask(flux, ivar, ivar_smooth, replacement_mask, edge_px=half_px)
+
+    def mask_spectra_areas(
+        self,
+        X: np.ndarray,
+        ivar: np.ndarray,
+        ivar_spike_clip: float | None = None,
+        ivar_spike_smooth_window: float = 200.0,
+        ivar_spike_replacement_half_width: float = 5.0,
+        ivar_spike_max_width: float | None = None,
+        camera_overlap_windows: list[tuple[float, float]] | None = None,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Apply spectral masking steps to a batch of spectra.
+
+        The smoothed ivar (median filter of width ``ivar_spike_smooth_window``)
+        is computed once per spectrum and asserted to be strictly positive
+        everywhere.  All three masking steps share this smooth curve as the
+        noise model and as the replacement ivar value.
+
+        Steps applied in order per spectrum:
+
+        1. **Dead pixels** (``ivar == 0``): replaced with continuum-connected
+           Gaussian noise drawn from the smoothed ivar.
+        2. **ivar spike suppression** (if ``ivar_spike_clip`` is set): pixels
+           where ``ivar_smooth / ivar > ivar_spike_clip`` are replaced.
+        3. **Camera-overlap masking** (if ``camera_overlap_windows`` is set):
+           fixed wavelength windows unconditionally replaced.
+
+        Parameters
+        ----------
+        X : np.ndarray, shape (nspec, nwave)
+        ivar : np.ndarray, shape (nspec, nwave)
+        ivar_spike_clip : float | None
+            Ratio threshold for spike detection; ``None`` disables.
+        ivar_spike_smooth_window : float
+            Median-filter width (Å) for the background ivar.
+        ivar_spike_replacement_half_width : float
+            Half-width (Å) of replacement windows around spike runs and the
+            edge-averaging band used for all baseline estimates.
+        ivar_spike_max_width : float | None
+            Optional width gate for spike runs (Å); ``None`` disables.
+        camera_overlap_windows : list of (lo_Å, hi_Å) | None
+            Wavelength windows to unconditionally mask; ``None`` disables.
+
+        Returns
+        -------
+        X_out, ivar_out : np.ndarray
+            Masked copies of the inputs (inputs are never mutated).
+        """
+        from scipy.ndimage import median_filter
+
+        X_out = X.copy()
+        ivar_out = ivar.copy()
+        smooth_px = max(1, round(ivar_spike_smooth_window / self.dl))
+        half_px = max(1, round(ivar_spike_replacement_half_width / self.dl))
+        max_spike_px = max(1, round(ivar_spike_max_width / self.dl)) if ivar_spike_max_width is not None else None
+
+        for i in range(len(X_out)):
+            ivar_sm = median_filter(ivar_out[i].astype(np.float64), size=smooth_px, mode="reflect")
+            assert np.all(ivar_sm > 0.0), (
+                f"Spectrum {i}: smoothed ivar has non-positive entries "
+                f"({int((ivar_sm <= 0).sum())} pixels). "
+                "Too many consecutive dead pixels for the median window to bridge."
+            )
+
+            # Step 1: dead pixels → Gaussian noise + baseline.
+            self._fill_pixel_mask(X_out[i], ivar_out[i], ivar_sm, ivar_out[i] == 0.0, edge_px=half_px)
+
+            # Step 2: ivar spike suppression.
+            if ivar_spike_clip is not None:
+                self._clip_ivar_spikes(
+                    X_out[i],
+                    ivar_out[i],
+                    ivar_sm,
+                    spike_threshold=ivar_spike_clip,
+                    half_px=half_px,
+                    max_spike_px=max_spike_px,
+                )
+
+            # Step 3: camera-overlap window masking.
+            if camera_overlap_windows is not None:
+                self._mask_wavelength_windows(
+                    X_out[i],
+                    ivar_out[i],
+                    ivar_sm,
+                    windows=camera_overlap_windows,
+                    edge_px=half_px,
+                )
+
+        return X_out, ivar_out
+
     def _augment_dataset_ivar(
         self,
         X,
@@ -1543,7 +1838,12 @@ class LBGIngestor:
         sigma_clip_level=None,
         blend_window=300.0,
         blue_cut_aug: float | None = None,
-        return_ivar: bool = False,
+        ivar_spike_clip: float | None = None,
+        ivar_spike_smooth_window: float = 200.0,
+        ivar_spike_replacement_half_width: float = 5.0,
+        ivar_spike_max_width: float | None = None,
+        camera_overlap_windows: list[tuple[float, float]] | None = None,
+        redshift_delta_augmentation: float | None = None,
     ):
         """ivar-aware augmentation backend. See :meth:`augment_dataset`."""
         assert (
@@ -1555,12 +1855,24 @@ class LBGIngestor:
             ivar is not None and ivar.shape == X.shape
         ), "ivar must be supplied with the same shape as X for method='ivar'"
 
+        # Apply all spectral masking (dead pixels, spike suppression, camera
+        # overlap) before any augmentation so both the original (n=0) copies
+        # and all augmented rows see the cleaned spectra.
+        # X_unmasked keeps the pre-masking input for the spectra_orig column.
+        X_unmasked = X
+        X, ivar = self.mask_spectra_areas(
+            X,
+            ivar,
+            ivar_spike_clip=ivar_spike_clip,
+            ivar_spike_smooth_window=ivar_spike_smooth_window,
+            ivar_spike_replacement_half_width=ivar_spike_replacement_half_width,
+            ivar_spike_max_width=ivar_spike_max_width,
+            camera_overlap_windows=camera_overlap_windows,
+        )
+
         if n_augment == 1:
             X_out = self.zscore_spectra(X, sigma_clip_level=sigma_clip_level) if do_zscore else X
-            base = (X_out, Y, z, tids, np.zeros(len(tids), dtype=bool), depth)
-            if return_ivar:
-                return (*base, ivar)
-            return base
+            return X_out, Y, z, tids, np.zeros(len(tids), dtype=bool), depth, ivar, X_unmasked
 
         is_lbg = self.which_type(Y, types=["LBG", "LAE", "LBGEA"])
         # LBG-like rows are augmented; contaminants are passed through.
@@ -1569,6 +1881,7 @@ class LBGIngestor:
 
         n_total_lbg = n_lbg * n_augment
         X_lbg_out = np.zeros((n_total_lbg, X.shape[1]), dtype=X.dtype)
+        X_lbg_orig_out = np.zeros_like(X_lbg_out)
         ivar_lbg_out = np.zeros_like(X_lbg_out)
         z_lbg_out = np.zeros(n_total_lbg, dtype=float)
         Y_lbg_out = np.repeat(Y[idx_lbg], n_augment, axis=0)
@@ -1576,7 +1889,13 @@ class LBGIngestor:
         depth_lbg_out = np.repeat(depth[idx_lbg], n_augment, axis=0)
         is_aug = np.zeros(n_total_lbg, dtype=bool)
 
-        z_draw = self.rng.uniform(redshift_range[0], redshift_range[1], size=n_total_lbg)
+        if redshift_delta_augmentation is not None:
+            z_src = z[idx_lbg]
+            z_lo = np.clip(z_src - redshift_delta_augmentation, redshift_range[0], redshift_range[1])
+            z_hi = np.clip(z_src + redshift_delta_augmentation, redshift_range[0], redshift_range[1])
+            z_draw = np.concatenate([self.rng.uniform(z_lo[i], z_hi[i], size=n_augment) for i in range(n_lbg)])
+        else:
+            z_draw = self.rng.uniform(redshift_range[0], redshift_range[1], size=n_total_lbg)
 
         for i, src in enumerate(idx_lbg):
             spec_type = self.spectra_types[int(np.argmax(Y[src]))]
@@ -1586,6 +1905,7 @@ class LBGIngestor:
                 if n == 0:
                     is_aug[k] = False
                     X_lbg_out[k] = X[src]
+                    X_lbg_orig_out[k] = X_unmasked[src]
                     ivar_lbg_out[k] = ivar[src]
                     z_lbg_out[k] = z[src]
                     continue
@@ -1604,11 +1924,13 @@ class LBGIngestor:
                     tid=tids[src],
                 )
                 X_lbg_out[k] = new_flux
+                X_lbg_orig_out[k] = new_flux  # augmented: no separate pre-masking version
                 ivar_lbg_out[k] = new_ivar
 
         # Reassemble with contaminants.
         idx_contam = np.flatnonzero(~is_lbg)
         X_final = np.vstack((X_lbg_out, X[idx_contam]))
+        X_orig_final = np.vstack((X_lbg_orig_out, X_unmasked[idx_contam]))
         ivar_final = np.vstack((ivar_lbg_out, ivar[idx_contam]))
         z_final = np.concatenate((z_lbg_out, z[idx_contam]))
         Y_final = np.vstack((Y_lbg_out, Y[idx_contam]))
@@ -1622,6 +1944,7 @@ class LBGIngestor:
         if shuffle:
             order = self.rng.permutation(len(tids_final))
             X_final = X_final[order]
+            X_orig_final = X_orig_final[order]
             ivar_final = ivar_final[order]
             z_final = z_final[order]
             Y_final = Y_final[order]
@@ -1629,24 +1952,7 @@ class LBGIngestor:
             depth_final = depth_final[order]
             is_aug_final = is_aug_final[order]
 
-        if return_ivar:
-            return (
-                X_final,
-                Y_final,
-                z_final,
-                tids_final,
-                is_aug_final,
-                depth_final,
-                ivar_final,
-            )
-        return (
-            X_final,
-            Y_final,
-            z_final,
-            tids_final,
-            is_aug_final,
-            depth_final,
-        )
+        return X_final, Y_final, z_final, tids_final, is_aug_final, depth_final, ivar_final, X_orig_final
 
     def box_offset(self, z, line="LYA", nboxes=13):
         """ "

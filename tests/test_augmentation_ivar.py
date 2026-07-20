@@ -49,11 +49,10 @@ class TestAugmentationIvar(unittest.TestCase):
             sigma_clip_level=None,
             blend_window=8.0,
             method="ivar",
-            return_ivar=True,
             blue_cut_aug=3616.0,
         )
 
-        X_out, Y_out, z_out, tids_out, is_augmented, depth_out, ivar_out = result
+        X_out, Y_out, z_out, tids_out, is_augmented, depth_out, ivar_out, X_orig_out = result
 
         self.assertEqual(X_out.shape, (2, ingestor.wave.size))
         self.assertEqual(Y_out.shape, (2, len(ingestor.spectra_types)))
@@ -65,3 +64,7 @@ class TestAugmentationIvar(unittest.TestCase):
         np.testing.assert_array_equal(ivar_out[1], ivar[0])
         self.assertTrue(np.all(np.isfinite(X_out)))
         self.assertFalse(np.allclose(X_out[1], X[0]))
+        # Dead pixel (ivar==0 at index 2) must have flux zeroed in the masked output.
+        self.assertEqual(X_out[0, 2], 0.0)
+        # X_orig_out preserves the pre-masking flux at the dead pixel.
+        self.assertEqual(X_orig_out[0, 2], X[0, 2])

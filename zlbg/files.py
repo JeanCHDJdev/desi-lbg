@@ -6,6 +6,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+import fitsio
 import numpy as np
 import pandas as pd
 import tensorflow as tf
@@ -33,56 +34,23 @@ def get_figures_dir() -> Path:
     return get_base_dir() / "figures"
 
 
-def solve_new_version() -> int:
-    """Determine the next available version number for saved splits."""
-    data_dir = get_base_dir() / "data"
-    existing_versions = []
-    for item in data_dir.iterdir():
-        if item.is_dir() and item.name.startswith("data_"):
-            try:
-                version_num = int(item.name.split("_")[1])
-                existing_versions.append(version_num)
-            except (IndexError, ValueError):
-                continue
-    return max(existing_versions, default=-1) + 1
-
-
-def get_latest_version() -> int:
-    """Return the latest existing version number."""
-    latest = solve_new_version() - 1
-    if latest < 0:
-        raise FileNotFoundError("No existing data versions found.")
-    return latest
-
-
-def get_data_dirs(version: int | None) -> dict[str, Path]:
-    """Return the parquet paths for saved train/validation/test splits.
+def get_data_dirs(data_run_name: str = "data_fiducial") -> dict[str, Path]:
+    """Return parquet paths for train/validation/test splits in *data_run_name*.
 
     Parameters
     ----------
-    version : int | None
-        Version number of the dataset. If None, uses the latest existing version.
+    data_run_name : str, optional
+        Name of the sub-directory under ``data/`` to use.  Defaults to
+        ``"data_fiducial"``.  The directory is created on first call if it
+        does not already exist.
 
     Returns
     -------
     dict[str, Path]
-        Mapping from split name to parquet file path.
+        Mapping from split name to file path.
     """
-    if version is None:
-        latest_version = get_latest_version()
-        print(
-            "No version specified, using the latest existing data version:",
-            latest_version,
-        )
-        data_dir = get_base_dir() / "data" / f"data_{latest_version}"
-        assert data_dir.exists(), (
-            f"Data directory {data_dir} does not exist. "
-            "Please create a new version by running the training notebook."
-        )
-    else:
-        data_dir = get_base_dir() / "data" / f"data_{version}"
-        if not data_dir.exists():
-            data_dir.mkdir(parents=True, exist_ok=True)
+    data_dir = get_base_dir() / "data" / data_run_name
+    data_dir.mkdir(parents=True, exist_ok=True)
     return {
         "train": data_dir / "data_train.parquet",
         "val": data_dir / "data_val.parquet",
@@ -176,35 +144,12 @@ def load_saved_split(
     )
 
 
-def save_qnet_model(directory, model, loss_history, metadata, overwrite=False):
-    qnet_model_fname = directory / "quasarnet.keras"
-    qnet_history_fname = directory / "quasarnet_history.npz"
-    qnet_config_fname = directory / "quasarnet_config.yaml"
-
-    if qnet_model_fname.exists() is False or overwrite:
-        tf.keras.models.save_model(model, qnet_model_fname)
-        np.savez(qnet_history_fname, **loss_history.history)
-        with open(qnet_config_fname, "w") as handle:
-            yaml.safe_dump(
-                metadata,
-                handle,
-            )
-        print("Model saved to", qnet_model_fname)
-        print("Training history saved to", qnet_history_fname)
-        print("QuasarNET config saved to", qnet_config_fname)
-    else:
-        print("Model already exists at", qnet_model_fname)
-        print("Loading model from", qnet_model_fname)
-        return load_qnet_model(qnet_dir=directory)
-
-
-def load_qnet_model(qnet_dir):
-    model = tf.keras.models.load_model(
+def load_qnet_model(qnet_dir: Path) -> "tf.keras.Model":
+    return tf.keras.models.load_model(
         qnet_dir / "quasarnet.keras",
         custom_objects={"custom_loss": custom_loss},
         safe_mode=False,
     )
-    return model
 
 
 def get_vi_lbg_like_contaminant_ratios(
@@ -572,25 +517,6 @@ def make_trainset_qnet(train_config, df_train, df_val, df_test, ingestor):
     return new_df_train, new_df_val, new_df_test, metadata
 
 
-def get_model_root_directory(model_index: int) -> Path:
-    """Return ``models/model_{model_index}``."""
-    return get_base_dir() / "models" / f"model_{model_index}"
-
-
-def get_training_data_directory(data_number: int | None = None) -> Path:
-    """Return the canonical data split directory.
-
-    Parameters
-    ----------
-    data_number : int | None
-        Numeric data index. ``None`` falls back to ``data/data_fiducial``.
-    """
-    base = get_base_dir() / "data"
-    if data_number is None:
-        return base / "data_fiducial"
-    return base / f"data_{data_number}"
-
-
 def get_saved_split_paths(data_dir: Path) -> dict[str, Path]:
     """Return a mapping from split name to its parquet path under *data_dir*."""
     return {
@@ -600,26 +526,35 @@ def get_saved_split_paths(data_dir: Path) -> dict[str, Path]:
     }
 
 
-def get_experiment_paths(
-    model_index: int,
-    data_number: int | None = None,
-) -> dict[str, Path]:
-    """Return the canonical directory layout for a shared experiment index.
+def load_experiment_config(model_dir: Path) -> dict[str, Any]:
+    """Load the experiment training config from ``<model_dir>/training_config.yaml``.
+
+    Run definitions are always taken from
+    :data:`zlbg.constants.DEFAULT_SHARED_TRAINING_CONFIGS` — any ``runs``
+    section in the YAML is ignored.  The YAML should only contain ``zlbg``
+    and ``quasarnet`` hyperparameter sections.
 
     Parameters
     ----------
-    model_index : int
-        Model experiment number (``models/model_{n}``).
-    data_number : int | None
-        Data split number. ``None`` uses ``data_fiducial``.
+    model_dir : Path
+        Root directory of the experiment.
+
+    Returns
+    -------
+    dict[str, Any]
+        Parsed YAML payload with ``runs`` populated from constants.
     """
-    model_root = get_model_root_directory(model_index)
-    return {
-        "data_dir": get_training_data_directory(data_number),
-        "model_root": model_root,
-        "zlbg_root": model_root / "zlbg",
-        "lbgnet_root": model_root / "lbgnet",
-    }
+    from zlbg.constants import DEFAULT_SHARED_TRAINING_CONFIGS
+
+    config_path = Path(model_dir) / "training_config.yaml"
+    if not config_path.exists():
+        raise FileNotFoundError(
+            f"No training_config.yaml found in {model_dir}. " "Create one before running the training script."
+        )
+    with open(config_path, "r", encoding="utf-8") as fh:
+        config = yaml.safe_load(fh) or {}
+    config["runs"] = DEFAULT_SHARED_TRAINING_CONFIGS
+    return config
 
 
 def ensure_serializable(value: Any) -> Any:
@@ -685,25 +620,34 @@ def build_ids_description(
 
 
 def load_source_artifacts(
-    data_number: int | None = None,
+    experiment_config: dict[str, Any] | None = None,
+    data_dir: Path | None = None,
 ) -> tuple[Path, dict[str, Any], dict[str, Any]]:
-    """Load the saved split metadata used as the source of truth.
+    """Load dataset metadata from *data_dir*.
+
+    Reads ingestor and augmentation configs from the given data directory.
+    Model hyperparameters (``zlbg``, ``quasarnet``) come from the experiment
+    config rather than the data directory — pass the result of
+    :func:`load_experiment_config` as *experiment_config*.
 
     Parameters
     ----------
-    data_number : int | None
-        Data split index. ``None`` falls back to ``data_fiducial``.
+    experiment_config : dict | None
+        Parsed ``training_config.yaml``.  When provided, its ``zlbg`` and
+        ``quasarnet`` sections are merged into the returned *base_config*.
+    data_dir : Path | None
+        Directory containing the split parquet files and config YAMLs.
+        Defaults to ``data/data_fiducial`` when None.
 
     Returns
     -------
     tuple[Path, dict, dict]
-        ``(data_dir, base_config, ids_description)`` where *base_config*
-        aggregates the ingestor and augmentation YAML configs.
+        ``(data_dir, base_config, ids_description)``.
     """
-    data_dir = get_training_data_directory(data_number)
+    if data_dir is None:
+        data_dir = get_base_dir() / "data" / "data_fiducial"
     ingestor_path = data_dir / "ingestor_config.yaml"
     augmentation_path = data_dir / "augmentation_config.yaml"
-    model_config_path = data_dir / "model_config.yaml"
     ids_path = data_dir / "ids_description.npz"
 
     if not ingestor_path.exists():
@@ -717,16 +661,12 @@ def load_source_artifacts(
         with open(augmentation_path, "r", encoding="utf-8") as handle:
             augmentation_config = yaml.safe_load(handle) or {}
 
-    model_config_raw: dict[str, Any] = {}
-    if model_config_path.exists():
-        with open(model_config_path, "r", encoding="utf-8") as handle:
-            model_config_raw = yaml.safe_load(handle) or {}
-
+    cfg = experiment_config or {}
     base_config: dict[str, Any] = {
         "ingestor": ingestor_config,
         "augmentation": augmentation_config,
-        "zlbg": model_config_raw.get("zlbg", {}),
-        "quasarnet": model_config_raw.get("quasarnet", {}),
+        "zlbg": cfg.get("zlbg", {}),
+        "quasarnet": cfg.get("quasarnet", {}),
     }
 
     ids_description: dict[str, Any] = {}
@@ -735,6 +675,111 @@ def load_source_artifacts(
             ids_description = {key: npz[key] for key in npz.files}
 
     return data_dir, base_config, ids_description
+
+
+def copy_data_configs(data_dir: Path, model_dir: Path) -> None:
+    """Copy ingestor and augmentation configs from *data_dir* into *model_dir*/data_configs/.
+
+    Called by the training script so each model directory records the exact
+    data configuration it was trained on.
+
+    Parameters
+    ----------
+    data_dir : Path
+        Source data directory (e.g. ``data/data_fiducial``).
+    model_dir : Path
+        Root of the model experiment directory.
+    """
+    import shutil
+
+    dest_dir = Path(model_dir) / "data_configs"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    for filename in ("ingestor_config.yaml", "augmentation_config.yaml"):
+        src = Path(data_dir) / filename
+        if src.exists():
+            shutil.copy2(src, dest_dir / filename)
+
+
+_FIBERMAP_COORD_COLS = [
+    "TARGETID",
+    "TARGET_RA",
+    "TARGET_DEC",
+    "PMRA",
+    "PMDEC",
+    "PARALLAX",
+    "PLATE_RA",
+    "PLATE_DEC",
+]
+
+
+def collect_tid_radec(
+    fits_paths: list[Path | str],
+    return_metadata: bool = False,
+) -> "dict[int, tuple[float, float]] | dict[int, dict[str, Any]]":
+    """Build a TID → coordinates mapping from the FIBERMAP of coadd FITS files.
+
+    Parameters
+    ----------
+    fits_paths : list[Path | str]
+        Paths to coadd FITS files.  Non-existent paths are silently skipped.
+    return_metadata : bool, optional
+        If False (default), return ``{TARGETID: (TARGET_RA, TARGET_DEC)}``.
+        If True, return ``{TARGETID: dict}`` with all available coordinate
+        columns: TARGET_RA, TARGET_DEC, PMRA, PMDEC, PARALLAX, PLATE_RA,
+        PLATE_DEC.
+
+    Returns
+    -------
+    dict[int, tuple[float, float]] or dict[int, dict[str, Any]]
+        First occurrence of each TARGETID wins; duplicates across files are
+        ignored.
+    """
+    out: dict = {}
+    for path in fits_paths:
+        if not Path(path).is_file():
+            continue
+        with fitsio.FITS(str(path)) as h:
+            available = set(h["FIBERMAP"].get_colnames())
+            cols = [c for c in _FIBERMAP_COORD_COLS if c in available]
+            fm = h["FIBERMAP"].read(columns=cols)
+        for row in fm:
+            tid = int(row["TARGETID"])
+            if tid in out:
+                continue
+            if return_metadata:
+                out[tid] = {
+                    c: (row[c].item() if hasattr(row[c], "item") else float(row[c])) for c in cols if c != "TARGETID"
+                }
+            else:
+                out[tid] = (float(row["TARGET_RA"]), float(row["TARGET_DEC"]))
+    return out
+
+
+def collect_tid_radec_from_tile(
+    prefix: str,
+    suffix: str,
+    return_metadata: bool = False,
+) -> "dict[int, tuple[float, float]] | dict[int, dict[str, Any]]":
+    """Collect TID coordinates from petals 0–9 of a tile-based coadd directory.
+
+    Mirrors the ``read_one_tile_desi`` iteration pattern in the ingestor.
+    """
+    paths = [prefix + str(p) + suffix for p in range(10)]
+    return collect_tid_radec(paths, return_metadata=return_metadata)
+
+
+def collect_tid_radec_from_healpix(
+    prefix: str,
+    suffix: str,
+    pixel_list: list[int],
+    return_metadata: bool = False,
+) -> "dict[int, tuple[float, float]] | dict[int, dict[str, Any]]":
+    """Collect TID coordinates from healpix-indexed coadd files.
+
+    Mirrors the ``read_pixels_desi`` iteration pattern in the ingestor.
+    """
+    paths = [prefix + str(px) + suffix for px in pixel_list]
+    return collect_tid_radec(paths, return_metadata=return_metadata)
 
 
 def load_saved_split_frames(data_dir: Path) -> dict[str, pd.DataFrame]:

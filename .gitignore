@@ -1,8 +1,16 @@
+# agents
+.claude**
+AGENTS.md
+CLAUDE.md
+DATHOMIR.md
+CONSTITUTION.md
+
 # data
 datasets**
 data**
 
 # models
+models/**
 model_**
 models_outdated**
 models_v2**
@@ -226,3 +234,7 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+# Dathomir (AI workflow tool)
+.dathomir/
+docs/sessions/

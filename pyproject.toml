@@ -103,3 +103,11 @@ description = "Format the repository with Black"
 [tool.pixi.tasks.format-check]
 cmd = "black --check ."
 description = "Check Black formatting without writing files"
+
+[tool.pixi.tasks.dathomir-init]
+cmd = "dathomir init || echo 'dathomir not found — see README for install instructions'"
+description = "Initialize Dathomir AI workflow"
+
+[tool.pixi.tasks.dathomir-sync]
+cmd = "dathomir sync || echo 'dathomir not found — see README for install instructions'"
+description = "Sync Dathomir templates"

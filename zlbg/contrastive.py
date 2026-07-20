@@ -171,7 +171,7 @@ class ContrastiveLearning:
 
         return loss
 
-    def compute_relationships(self, labels, z, delta_z, sigma_z, weight_matrix=None):
+    def compute_relationships(self, labels, z, delta_z, sigma_z, weight_matrix=None, scale_z_by_1pz=False):
         """
         Compute relationships matrix for a batch.
         Args:
@@ -181,6 +181,8 @@ class ContrastiveLearning:
             weight_matrix: optional [C, C] class relationship weights. When
                 provided, this defines the full class-pair relationship matrix,
                 including off-diagonal cross-class positives.
+            scale_z_by_1pz: if True, the kernel tolerance is multiplied by
+                (1 + z_ref) where z_ref is the mean redshift of each pair.
         Returns:
             [B, B] relationships matrix
         """
@@ -197,17 +199,21 @@ class ContrastiveLearning:
             base_rel = tf.cast(tf.equal(labels, tf.transpose(labels)), tf.float32)
 
         if z is not None and (delta_z is not None or sigma_z is not None):
-            # |z_i - z_j|
             z = tf.reshape(z, [-1, 1])
             dz = tf.abs(z - tf.transpose(z))
 
             is_lbg_pair = tf.cast(is_lbg[:, None] & is_lbg[None, :], tf.float32)
+            if scale_z_by_1pz:
+                # mean redshift of each pair (i, j): shape [B, B]
+                z_ref = (z + tf.transpose(z)) / 2.0
             if sigma_z is None:
-                # indicator mask
-                redshift_mask = tf.cast(dz < delta_z, tf.float32)
+                # tophat mask
+                tol = delta_z * (1.0 + z_ref) if scale_z_by_1pz else delta_z
+                redshift_mask = tf.cast(dz < tol, tf.float32)
             else:
                 # gaussian mask
-                redshift_mask = tf.exp(-0.5 * (dz / sigma_z) ** 2)
+                tol = sigma_z * (1.0 + z_ref) if scale_z_by_1pz else sigma_z
+                redshift_mask = tf.exp(-0.5 * (dz / tol) ** 2)
             # (1 - is_lbg_pair)  -> for non-LBG pairs, multiplier = 1
             # is_lbg_pair * redshift_mask
             # => for LBG-like<->LBG-like pairs, apply redshift filter
@@ -318,6 +324,8 @@ class ContrastiveLearning:
         ## sampling
         balanced_batches=False,
         balanced_n_zbins=8,
+        ## redshift kernel
+        scale_z_by_1pz=False,
         ## debug
         verbosity=True,
         diagnostics_dir=None,
@@ -406,9 +414,11 @@ class ContrastiveLearning:
             raise ValueError("Only None, or one of delta_z or sigma_z should be provided.")
         elif verbosity:
             if delta_z is not None:
-                self.logger.info(f"Using $\\Delta z = {delta_z}$ for redshift relationships.")
+                suffix = " * (1+z)" if scale_z_by_1pz else ""
+                self.logger.info(f"Using tophat kernel: delta_z = {delta_z}{suffix}")
             elif sigma_z is not None:
-                self.logger.info(f"Using $\\sigma_z = {sigma_z}$ for redshift relationships.")
+                suffix = " * (1+z)" if scale_z_by_1pz else ""
+                self.logger.info(f"Using Gaussian kernel: sigma_z = {sigma_z}{suffix}")
             else:
                 self.logger.info("No redshift weighting will be applied.")
 
@@ -492,6 +502,7 @@ class ContrastiveLearning:
                             delta_z=delta_z,
                             sigma_z=sigma_z,
                             weight_matrix=weight_matrix,
+                            scale_z_by_1pz=scale_z_by_1pz,
                         )
                         loss = self.supcon_loss(embeddings, relationships)
 
@@ -544,6 +555,7 @@ class ContrastiveLearning:
                     sigma_z=sigma_z,
                     weight_matrix=weight_matrix,
                     batch_size=batch_size,
+                    scale_z_by_1pz=scale_z_by_1pz,
                 )
                 val_loss = val_stats["val_loss"]
 
@@ -610,6 +622,7 @@ class ContrastiveLearning:
         sigma_z,
         weight_matrix,
         batch_size,
+        scale_z_by_1pz=False,
     ):
         """
         Compute validation loss over batches to avoid memory issues with large validation sets.
@@ -666,6 +679,7 @@ class ContrastiveLearning:
                     delta_z=delta_z,
                     sigma_z=sigma_z,
                     weight_matrix=weight_matrix,
+                    scale_z_by_1pz=scale_z_by_1pz,
                 )
                 val_loss = self.supcon_loss(embeddings, relationships)
                 val_losses.append(float(val_loss))
