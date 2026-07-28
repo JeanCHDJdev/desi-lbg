@@ -1,8 +1,5 @@
-"""Training utilities shared by the contrastive (zlbg) and lbgnet backends.
-
-Helpers for embedding, weight-matrix construction, split-array conversion,
-and the downstream KNN / classifier heads live here so that
-``scripts/train.py`` stays slim.
+"""
+Training utilities shared by the contrastive (zlbg) and lbgnet backends.
 """
 
 from __future__ import annotations
@@ -346,9 +343,6 @@ def train_embedding_classifier(
     if strategy == "none":
         class_weight = None
     else:
-        # Both branches use the same inverse-frequency formula; the only
-        # difference is whether we cap individual weights (avoids letting a
-        # tiny class dominate the gradient).
         raw = counts.sum() / (len(classes_present) * counts)
         if strategy == "inverse_freq":
             raw = np.minimum(raw, float(cfg["class_weight_cap"]))

@@ -1,3 +1,6 @@
+"""
+some plotting utilities -- mostly deprecated since switching to coruscant
+"""
 import numpy as np
 import matplotlib.pyplot as plt
 import warnings

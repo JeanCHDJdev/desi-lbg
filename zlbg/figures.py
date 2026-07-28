@@ -35,9 +35,7 @@ from quasarnet.utils_lbg import process_preds
 
 from zlbg.constants import (
     CLASS_LABEL_ALIASES,
-    CONTAMINANT_TYPES,
     DEFAULT_RUN_COLORS,
-    LBG_LIKE_TYPES,
     METRIC_DEFINITIONS,
     MetricDefinition,
     RUN_LABEL_ALIASES,
@@ -251,22 +249,6 @@ def describe_zlbg_metric(metric_name: str = "default") -> str:
     return f"max([{good}]) * (1 - max([{bad}]))"
 
 
-def _logsumexp_probability_extreme(n_terms: int, *, maximize: bool) -> float:
-    """Return an extremal logsumexp value for a probability group.
-
-    Under normalized class probabilities, a group's logsumexp is minimized when
-    all entries are zero and maximized when one entry is one and the rest are
-    zero.
-    """
-    if n_terms <= 0:
-        return 0.0
-
-    values = np.zeros(n_terms, dtype=float)
-    if maximize:
-        values[0] = 1.0
-    return float(np.logaddexp.reduce(values))
-
-
 def compute_zlbg_metric(
     y_pred_probs: np.ndarray,
     class_labels: Sequence[str],
@@ -340,21 +322,6 @@ def compute_zlbg_metric(
         good = np.sum(probabilities[:, good_indices], axis=1)
         raw_margin = good - bad_max
         score = 0.5 * (raw_margin + 1.0)
-    elif score_mode == "logsumexp_margin":
-        good = np.logaddexp.reduce(probabilities[:, good_indices], axis=1)
-        if bad_indices:
-            bad = np.logaddexp.reduce(probabilities[:, bad_indices], axis=1)
-        else:
-            bad = np.zeros(len(probabilities), dtype=probabilities.dtype)
-
-        raw_margin = good - bad
-        raw_min = _logsumexp_probability_extreme(len(good_indices), maximize=False) - _logsumexp_probability_extreme(
-            len(bad_indices), maximize=True
-        )
-        raw_max = _logsumexp_probability_extreme(len(good_indices), maximize=True) - _logsumexp_probability_extreme(
-            len(bad_indices), maximize=False
-        )
-        score = (raw_margin - raw_min) / (raw_max - raw_min)
     else:
         raise ValueError(f"Metric '{metric_name}' uses unsupported score mode '{score_mode}'.")
     return score
