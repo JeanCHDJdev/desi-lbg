@@ -476,6 +476,7 @@ def auc_from_curve(
         )
     )
 
+
 def summarize_binned_relation(
     x: np.ndarray,
     y: np.ndarray,
@@ -523,6 +524,7 @@ def corrcoeff(x, y):
 
 def format_corr(value):
     return "NaN" if not np.isfinite(value) else f"{value:.3f}"
+
 
 def populate_efficiency_purity_grid(
     axes: np.ndarray,
