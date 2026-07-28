@@ -1092,7 +1092,7 @@ class LBGIngestor:
           kept untouched (it already carries the right detector noise); the
           template-fill region receives Gaussian noise with std
           ``1 / sqrt(ivar)`` drawn directly from the source's observed-frame
-          ivar. Masked pixels (``ivar == 0``) stay at zero flux and zero ivar,
+          ivar. Masked pixels (``ivar == 0``) are "gaussian-replaced",
           so the augmented spectrum reproduces the source's observed-frame
           mask. Template amplitude is fit by ivar-weighted least squares on
           the seam edge window. An optional sharp blue-edge cutoff

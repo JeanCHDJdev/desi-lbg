@@ -1,13 +1,10 @@
 from __future__ import annotations
 
 import importlib.util
-import shutil
 import sys
-import tempfile
 import types
 from pathlib import Path
 from typing import Any
-from unittest import TestCase
 from unittest.mock import patch
 
 import numpy as np
@@ -16,20 +13,8 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TRAIN_PATH = REPO_ROOT / "scripts" / "train.py"
-OUT_ROOT = REPO_ROOT / "out"
 INGESTOR_PATH = REPO_ROOT / "zlbg" / "ingestor.py"
 CONSTANTS_PATH = REPO_ROOT / "zlbg" / "constants.py"
-
-
-def make_out_dir(prefix: str) -> Path:
-    """Create an isolated temporary output directory for a test."""
-    OUT_ROOT.mkdir(parents=True, exist_ok=True)
-    return Path(tempfile.mkdtemp(prefix=f"{prefix}-", dir=OUT_ROOT))
-
-
-def cleanup_out_dir(path: Path) -> None:
-    """Remove a test output directory if it still exists."""
-    shutil.rmtree(path, ignore_errors=True)
 
 
 def build_toy_run_configs(random_state: int = 123) -> dict[str, dict[str, Any]]:
@@ -45,13 +30,6 @@ def build_toy_run_configs(random_state: int = 123) -> dict[str, dict[str, Any]]:
             "random_state": random_state,
         }
     }
-
-
-def prepare_train_smoke_case(test_case: TestCase) -> tuple[Any, dict[str, Any], Path]:
-    """Create an isolated train.py test bundle and register cleanup."""
-    out_dir = make_out_dir(test_case._testMethodName)
-    test_case.addCleanup(cleanup_out_dir, out_dir)
-    return load_stubbed_train_bundle(out_dir)
 
 
 def _make_split_frame(size: int, start_tid: int) -> pd.DataFrame:
@@ -85,6 +63,7 @@ def _build_train_stub_modules(
         "knn_calls": [],
         "classifier_calls": [],
         "save_model_calls": [],
+        "copy_data_configs_calls": [],
     }
 
     def ensure_parent(path: str | Path) -> Path:
@@ -239,10 +218,12 @@ def _build_train_stub_modules(
     zfile_module = types.ModuleType("zlbg.files")
     zing_module = types.ModuleType("zlbg.ingestor")
     ztrain_module = types.ModuleType("zlbg.training")
-    zconst_module = types.ModuleType("zlbg.constants")
+    # constants.py is pure data with no heavy imports: load the real module so the
+    # stub bundle cannot drift from the values scripts/train.py imports.
+    zconst_module = _load_module("desi_lbg_test_constants", CONSTANTS_PATH)
 
     model_root = out_dir / "models" / "model_3"
-    data_dir = out_dir / "data" / "data_3"
+    stub_data_dir = out_dir / "data" / "data_3"
     split_frames = {
         "train": _make_split_frame(6, 100),
         "val": _make_split_frame(3, 200),
@@ -342,20 +323,26 @@ def _build_train_stub_modules(
     def maybe_contract_ingestor(ingestor: Any, contract_labels: bool) -> None:
         del ingestor, contract_labels
 
-    def get_experiment_paths(model_index: int, data_number: int | None = None) -> dict[str, Path]:
-        del model_index, data_number
+    def get_base_dir() -> Path:
+        return out_dir
+
+    def load_experiment_config(model_dir: Path) -> dict[str, Any]:
+        del model_dir
         return {
-            "data_dir": data_dir,
-            "model_root": model_root,
-            "zlbg_root": model_root / "zlbg",
-            "lbgnet_root": model_root / "lbgnet",
+            "zlbg": base_config["zlbg"],
+            "quasarnet": base_config["quasarnet"],
+            "runs": build_toy_run_configs(),
         }
 
     def load_source_artifacts(
-        data_number: int | None = None,
+        experiment_config: dict[str, Any] | None = None,
+        data_dir: Path | None = None,
     ) -> tuple[Path, dict[str, Any], dict[str, np.ndarray]]:
-        del data_number
-        return data_dir, base_config, {"base": np.array([1, 2, 3])}
+        del experiment_config
+        return data_dir or stub_data_dir, base_config, {"base": np.array([1, 2, 3])}
+
+    def copy_data_configs(data_dir: Path, model_dir: Path) -> None:
+        state["copy_data_configs_calls"].append((str(data_dir), str(model_dir)))
 
     def load_saved_split_frames(_data_dir: Path) -> dict[str, pd.DataFrame]:
         return split_frames
@@ -406,8 +393,10 @@ def _build_train_stub_modules(
     zchar_module.plot_training_summary = plot_training_summary
     zcon_module.twin_encoder = DummyEncoder
     zcon_module.ContrastiveLearning = DummyContrastiveLearning
-    zfile_module.get_experiment_paths = get_experiment_paths
+    zfile_module.get_base_dir = get_base_dir
+    zfile_module.load_experiment_config = load_experiment_config
     zfile_module.load_source_artifacts = load_source_artifacts
+    zfile_module.copy_data_configs = copy_data_configs
     zfile_module.load_saved_split_frames = load_saved_split_frames
     zfile_module.make_trainset_qnet = make_trainset_qnet
     zfile_module.save_yaml = save_yaml
@@ -421,29 +410,6 @@ def _build_train_stub_modules(
     ztrain_module.train_embedding_classifier = train_embedding_classifier
     ztrain_module.build_data_info = build_data_info
     ztrain_module.maybe_contract_ingestor = maybe_contract_ingestor
-    zconst_module.DEFAULT_ZLBG_CONFIG = {
-        "temperature": 0.1,
-        "seed": 123,
-        "reg_conv": 0.0,
-        "proj_dim": 128,
-        "epochs": 2,
-        "batch_size": 4,
-        "learning_rate": 1e-3,
-        "early_stopping_patience": 2,
-        "balanced_batches": False,
-        "balanced_n_zbins": 4,
-    }
-    zconst_module.DEFAULT_QUASARNET_CONFIG = {
-        "nb_boxes": 4,
-        "epochs": 2,
-        "batch_size": 4,
-        "early_stopping_patience": 2,
-        "seed": 123,
-    }
-    zconst_module.DEFAULT_SHARED_TRAINING_CONFIGS = {
-        **build_toy_run_configs(),
-    }
-    zconst_module.ZLBG_TRAIN_STAGES = ("encoder", "knn", "classifier")
 
     module_overrides = {
         "tensorflow": tf_module,

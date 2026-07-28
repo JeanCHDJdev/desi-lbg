@@ -1,35 +1,27 @@
 from __future__ import annotations
 
-import unittest
+from pathlib import Path
+from typing import Any
 
-from tests.support import build_toy_run_configs, prepare_train_smoke_case
 
+def test_train_quasarnet_runs_smoke(train_bundle: tuple[Any, dict[str, Any], Path]) -> None:
+    """The lbgnet entrypoint should run end-to-end and write core artefacts."""
+    module, state, model_root = train_bundle
 
-class TestTrainQuasarNETRuns(unittest.TestCase):
-    """Smoke tests for the QuasarNET training entrypoint."""
+    exit_code = module.main(["--model-dir", str(model_root), "--run", "toy", "--backend", "quasarnet", "--overwrite"])
 
-    def test_train_quasarnet_runs_smoke(self) -> None:
-        """The lbgnet entrypoint should run end-to-end and write core artefacts."""
-        module, state, model_root = prepare_train_smoke_case(self)
-
-        module.train_quasarnet_runs(
-            model_index=3,
-            data_number=3,
-            run_configs=build_toy_run_configs(),
-            overwrite=True,
-        )
-
-        run_root = model_root / "lbgnet" / "toy"
-        self.assertTrue(state["quasarnet_fit_calls"])
-        fit_call = state["quasarnet_fit_calls"][0]
-        self.assertIsNotNone(fit_call["validation_data"])
-        self.assertEqual(len(fit_call["callbacks"]), 2)
-        for expected_path in (
-            run_root / "backend" / "quasarnet.keras",
-            run_root / "backend" / "quasarnet_best.keras",
-            run_root / "backend" / "quasarnet_history.npz",
-            run_root / "training" / "quasarnet_config.yaml",
-            run_root / "training" / "data_info.yaml",
-            run_root / "figures" / "training_summary.png",
-        ):
-            self.assertTrue(expected_path.exists())
+    assert exit_code == 0
+    run_root = model_root / "lbgnet" / "toy"
+    assert state["quasarnet_fit_calls"]
+    fit_call = state["quasarnet_fit_calls"][0]
+    assert fit_call["validation_data"] is not None
+    assert len(fit_call["callbacks"]) == 2
+    for expected_path in (
+        run_root / "backend" / "quasarnet.keras",
+        run_root / "backend" / "quasarnet_best.keras",
+        run_root / "backend" / "quasarnet_history.npz",
+        run_root / "training" / "quasarnet_config.yaml",
+        run_root / "training" / "data_info.yaml",
+        run_root / "figures" / "training_summary.png",
+    ):
+        assert expected_path.exists()

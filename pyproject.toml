@@ -23,6 +23,7 @@ dependencies = [
     "scikit-learn",
     "joblib",
     "pyyaml",
+    "tqdm",
     "coruscant @ git+https://github.com/JeanCHDJdev/coruscant.git@master",
 ]
 
@@ -33,7 +34,12 @@ desi-lbg-train = "scripts.train:main"
 dev = [
     "black",
     "flake8",
+    "pytest",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
 
 [tool.black]
 line-length = 120
@@ -80,6 +86,8 @@ scipy = "*"
 setuptools = ">=61"
 tensorflow = "*"
 wheel = "*"
+pytest = ">=9.1.1,<10"
+tqdm = ">=4.70.0,<5"
 
 [tool.pixi.pypi-dependencies]
 desi-lbg = { path = ".", editable = true, extras = ["dev"] }
@@ -94,7 +102,7 @@ description = "Delete pixi.lock and regenerate it from the manifest"
 
 [tool.pixi.tasks.test]
 cmd = "pytest"
-description = "Run the test suite"
+description = "Run the test suite (same invocation as the CI workflow)"
 
 [tool.pixi.tasks.format]
 cmd = "black ."
