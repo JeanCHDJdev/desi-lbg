@@ -26,6 +26,10 @@ def get_base_dir() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def get_zenodo_data_dir() -> Path:
+    return get_base_dir() / "zenodo" / "data"
+
+
 def get_datasets_dir() -> Path:
     return get_base_dir() / "datasets"
 
