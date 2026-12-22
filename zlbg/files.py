@@ -148,9 +148,16 @@ def load_saved_split(
     )
 
 
+def get_qnet_model_path(qnet_dir: Path) -> Path:
+    """Return the best-validation-epoch lbgNET model, or the last epoch for runs trained without a validation set."""
+    best_path = qnet_dir / "quasarnet_best.keras"
+    return best_path if best_path.exists() else qnet_dir / "quasarnet.keras"
+
+
 def load_qnet_model(qnet_dir: Path) -> "tf.keras.Model":
+    """Load the lbgNET model selected by :func:`get_qnet_model_path`."""
     return tf.keras.models.load_model(
-        qnet_dir / "quasarnet.keras",
+        get_qnet_model_path(qnet_dir),
         custom_objects={"custom_loss": custom_loss},
         safe_mode=False,
     )

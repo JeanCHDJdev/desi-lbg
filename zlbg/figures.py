@@ -436,7 +436,7 @@ def evaluate_zlbg_run(
     X_test : np.ndarray
         Input spectra array.
     class_labels : Sequence[str] | None
-        Fallback class labels when the classifier config omits them.
+        Fallback class labels when the classifier config has no ``class_names``.
     metric_name : str
         Named scalar score to compute from the classifier outputs.
     score_transform : str
@@ -470,9 +470,10 @@ def evaluate_zlbg_run(
         safe_mode=False,
     )
     classifier_config = load_classifier_config(model_dir, run_name)
-    resolved_labels = classifier_config.get("class_labels", class_labels)
+    # order of the classifier outputs, saved at training time
+    resolved_labels = classifier_config.get("class_names", class_labels)
     if resolved_labels is None:
-        raise ValueError("class_labels must be provided when classifier_config.yaml has no class_labels.")
+        raise ValueError("class_labels must be provided when classifier_config.yaml has no class_names.")
 
     from zlbg.training import embed_spectra
 
