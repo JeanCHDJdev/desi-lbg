@@ -176,7 +176,7 @@ def plot_pca_eigenvalues(lbg_ingestor, pca):
     plt.ylabel("Flux [arbitrary units]")
 
 
-def get_label(net, statistic, metric_type="LBG", width=0.1):
+def get_label(net, statistic, metric_type="LBG", width=0.1, scale_z_by_1pz=False):
     """
     Generate LaTeX labels for network performance statistics.
 
@@ -188,6 +188,8 @@ def get_label(net, statistic, metric_type="LBG", width=0.1):
         Statistic type ('efficiency', 'purity', or 'outlier_rate')
     width : float
         Redshift tolerance for outlier rate (default: 0.1)
+    scale_z_by_1pz : bool
+        If True, the outlier tolerance is shown as ``width (1 + z)``.
 
     Returns:
     --------
@@ -202,16 +204,19 @@ def get_label(net, statistic, metric_type="LBG", width=0.1):
 
     if metric_type == "dz":
         metric_type = "Δz"
+    # redshift purity and outlier rate are normalised by the selected LBG-like objects
+    purity_den = r"{\rm N}^{\mathrm{LBG}}" if metric_type == "Δz" else r"{\rm N}"
+    tol = rf"{width}(1+z)" if scale_z_by_1pz else f"{width}"
     labels = {
         "efficiency": rf"$\varepsilon_{{\mathrm{{{net}}}}}"
         rf"=\frac{{{{\rm N}}^{{\mathrm{{{metric_type}}}}}_{{\mathrm{{{net}}}}}}}"
-        rf"{{{{\rm N}}^{{\mathrm{{{metric_type}}}}}_{{\mathrm{{VI}}}}}}$",
+        rf"{{{{\rm N}}^{{\mathrm{{LBG}}}}_{{\mathrm{{VI}}}}}}$",
         "purity": rf"$\pi_{{\mathrm{{{net}}}}}"
         rf"=\frac{{{{\rm N}}^{{\mathrm{{{metric_type}}}}}_{{\mathrm{{{net}}}}}}}"
-        rf"{{{{\rm N}}_{{\mathrm{{{net}}}}}}}$",
+        rf"{{{purity_den}_{{\mathrm{{{net}}}}}}}$",
         "outlier_rate": rf"$\eta_{{\mathrm{{{net}}}}}"
-        rf"=\frac{{{{\rm N}}^{{\mathrm{{LBG}}}}_{{|\Delta z|>{width}}}}}"
-        rf"{{{{\rm N}}^{{\mathrm{{{metric_type}}}}}_{{\mathrm{{{net}}}}}}}$",
+        rf"=\frac{{{{\rm N}}^{{\mathrm{{LBG}}}}_{{|\Delta z|>{tol}}}}}"
+        rf"{{{{\rm N}}^{{\mathrm{{LBG}}}}_{{\mathrm{{{net}}}}}}}$",
     }
 
     return labels[statistic]
@@ -222,13 +227,20 @@ def eval_purity_efficiency_z(
     z_pred: np.ndarray,
     z_true: np.ndarray,
     is_lbg: np.ndarray,
-    width: float = 0.1,
-    scale_z_by_1pz: bool = False,
+    width: float,
+    scale_z_by_1pz: bool,
 ) -> dict[str, int | float]:
     """Evaluate redshift-based purity and efficiency.
 
     A selected object counts as a success if it is a true LBG-like **and**
-    its predicted redshift is within *width* of the truth.
+    its predicted redshift is within the tolerance of the truth. Both metrics
+    are defined on the LBG-like population, so that they assess the redshift
+    selection alone (classification is assessed by
+    :func:`eval_purity_efficiency_lbg`): ``efficiency`` = successes / all
+    LBG-like, ``purity`` = successes / selected LBG-like. ``sample_purity`` =
+    successes / all selected = classification purity x ``purity``.
+    ``width`` and ``scale_z_by_1pz`` have no defaults so that the tolerance
+    convention is always explicit.
 
     Parameters
     ----------
@@ -250,8 +262,9 @@ def eval_purity_efficiency_z(
     -------
     dict[str, int | float]
         ``k`` (successes), ``n_selected``, ``n_lbg_selected``,
-        ``n_total`` (total LBG-like), ``efficiency`` [%], ``purity`` [%],
-        ``z_success_rate`` [%] (fraction of selected LBGs with good *z*).
+        ``n_total`` (total LBG-like), ``efficiency`` [%], ``purity`` [%]
+        (fraction of selected LBG-like with good *z*), ``sample_purity`` [%]
+        (fraction of all selected objects that are LBG-like with good *z*).
     """
     n_selected = int(np.sum(sel_cl))
     n_total = int(np.sum(is_lbg))
@@ -260,8 +273,8 @@ def eval_purity_efficiency_z(
     k = int(np.sum((np.abs(z_true - z_pred) <= tol) & is_lbg & sel_cl))
 
     efficiency = (k / n_total * 100.0) if n_total > 0 else 100.0
-    purity = (k / n_selected * 100.0) if n_selected > 0 else 100.0
-    z_success_rate = (k / n_lbg_selected * 100.0) if n_lbg_selected > 0 else 100.0
+    purity = (k / n_lbg_selected * 100.0) if n_lbg_selected > 0 else 100.0
+    sample_purity = (k / n_selected * 100.0) if n_selected > 0 else 100.0
     return {
         "k": k,
         "n_selected": n_selected,
@@ -269,7 +282,7 @@ def eval_purity_efficiency_z(
         "n_total": n_total,
         "efficiency": efficiency,
         "purity": purity,
-        "z_success_rate": z_success_rate,
+        "sample_purity": sample_purity,
     }
 
 
@@ -363,7 +376,8 @@ def build_purity_efficiency_frames(
     tuple[pandas.DataFrame, pandas.DataFrame]
         DataFrames for redshift-performance and contaminant-selection curves.
         The redshift-performance frame includes ``efficiency``,
-        ``z_success_rate``, and ``purity``.
+        ``purity`` (redshift purity of the selected LBG-like objects), and
+        ``sample_purity``.
     """
     results_dz = []
     results_lbg = []
@@ -385,7 +399,7 @@ def build_purity_efficiency_frames(
         row_dz: dict[str, float] = {
             "cl_th": threshold,
             "efficiency": dz["efficiency"],
-            "z_success_rate": dz["z_success_rate"],
+            "sample_purity": dz["sample_purity"],
             "purity": dz["purity"],
         }
         row_lbg: dict[str, float] = {

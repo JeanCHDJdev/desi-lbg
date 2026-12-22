@@ -923,9 +923,9 @@ def plot_redshift_hexbin(
 
         textstr = "\n".join(
             (
-                f"{zdiag.get_label(net_label, 'outlier_rate', metric_type='dz', width=width)}: {outlier_rate:.2f} %",
-                f"{zdiag.get_label(net_label, 'efficiency', metric_type='LBG', width=width)}: {efficiency:.2f} %",
-                f"{zdiag.get_label(net_label, 'purity', metric_type='LBG', width=width)}: {purity:.2f} %",
+                f"{zdiag.get_label(net_label, 'outlier_rate', metric_type='dz', width=width, scale_z_by_1pz=scale_z_by_1pz)}: {outlier_rate:.2f} %",
+                f"{zdiag.get_label(net_label, 'efficiency', metric_type='dz', width=width)}: {efficiency:.2f} %",
+                f"{zdiag.get_label(net_label, 'purity', metric_type='dz', width=width)}: {purity:.2f} %",
             )
         )
         ax.text(
@@ -993,9 +993,9 @@ def plot_purity_efficiency_curves(
     run_name : str
         Run name for the file name.
     width : float
-        Redshift tolerance.
+        Redshift tolerance (or ell_z when *scale_z_by_1pz* is True).
     scale_z_by_1pz : bool
-        If True, the per-object tolerance is ``width * (1 + z_pred)``.
+        If True, the per-object tolerance is ``width * (1 + z_true)``.
     prefix : str
         Optional figure name prefix.
 
