@@ -80,6 +80,7 @@ matplotlib = "*"
 numpy = "*"
 pandas = "*"
 pip = "*"
+pyarrow = "*"
 pyyaml = "*"
 scikit-learn = "*"
 scipy = "*"
@@ -88,9 +89,38 @@ tensorflow = "*"
 wheel = "*"
 pytest = ">=9.1.1,<10"
 tqdm = ">=4.70.0,<5"
+cmocean = ">=4.0.3,<5"
 
 [tool.pixi.pypi-dependencies]
 desi-lbg = { path = ".", editable = true, extras = ["dev"] }
+
+# Paper environment: replica of the conda env "lbg-down" that trained and evaluated the published models.
+# Keras 2.15.0 is recorded in the saved .keras metadata, scikit-learn 1.7.1 in the KNN pickle;
+# the other pins come from environment.yaml at commit 23651d2^ (python 3.10.18).
+[tool.pixi.feature.lbg-down.dependencies]
+python = "3.10.18.*"
+tensorflow = "2.15.*"
+numpy = "1.26.4.*"
+scikit-learn = "1.7.1.*"
+pandas = "2.3.2.*"
+matplotlib = "3.10.6.*"
+astropy = "6.1.7.*"
+h5py = "3.14.0.*"
+joblib = "1.5.2.*"
+umap-learn = "==0.5.9.post2"  # nb/3, nb/4 (UMAP embeddings)
+pynndescent = "0.5.13.*"
+numba = "0.61.2.*"
+
+[tool.pixi.feature.lbg-down.tasks.setup-lbg-down]
+cmd = "python -m pip install --no-deps --no-cache-dir -e ../QuasarNET"
+description = "Install QuasarNET (with the lbgnet modules copied by setup.sh) into the lbg-down env"
+
+[tool.pixi.feature.lbg-down.tasks.kernel-lbg-down]
+cmd = "env -u PYTHONPATH -u PYTHONSTARTUP -u PYTHONHOME python -m ipykernel install --user --name lbg-down --display-name lbg-down"
+description = "Register the lbg-down Jupyter kernel (kernel name used by the paper notebooks)"
+
+[tool.pixi.environments]
+lbg-down = ["lbg-down"]
 
 [tool.pixi.tasks.setup]
 cmd = "bash setup.sh"

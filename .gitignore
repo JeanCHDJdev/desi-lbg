@@ -8,6 +8,7 @@ CONSTITUTION.md
 # data
 datasets**
 data**
+!zenodo/data/**
 
 # models
 models/**
